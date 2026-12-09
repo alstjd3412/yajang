@@ -27,11 +27,17 @@
 <main id="viewer">
   <div id="board"><img id="plan" alt="도면"><div id="marks"></div></div>
   <div id="empty" class="hidden">
-    <p>도면 묶음이 없습니다.</p>
-    <p>메뉴 → <b>도면 묶음 불러오기</b>에서 PC에서 만든 파일을 고르세요.</p>
+    <p>도면이 없습니다.</p>
+    <p>메뉴 → <b>도면 불러오기</b>에서 건축도면 PDF를 고르세요.</p>
   </div>
   <div id="hint">도면을 누르면 NO가 생깁니다 · 두 손가락으로 확대</div>
 </main>
+<div id="setupBar" class="hidden">
+  <span id="suTag"></span>
+  <button id="suPrev" aria-label="앞 쪽">◀</button><button id="suPage"></button><button id="suNext" aria-label="다음 쪽">▶</button>
+  <span class="grow"></span>
+  <button id="suAssign" class="primary">동·층 붙이기</button><button id="suDone">끝</button>
+</div>
 
 <!-- 결함표 한 줄 입력 -->
 <section id="editor" class="sheet hidden">

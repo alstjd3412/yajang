@@ -33,6 +33,9 @@ button:active, .btn:active { filter: brightness(.94); }
 #plan { display: block; pointer-events: none; }
 #marks { position: absolute; inset: 0; }
 #hint { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); background: rgba(21,43,77,.85); color: #fff; padding: 6px 14px; border-radius: 999px; font-size: var(--fs-s); pointer-events: none; white-space: nowrap; }
+#setupBar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: #fff; border-top: 1px solid var(--line); box-shadow: 0 -4px 16px rgba(0,0,0,.12); }
+#suTag { flex: 1 1 100%; color: var(--navy); font-weight: 600; }
+#top select:disabled { opacity: .5; }
 #empty { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 6px; align-items: center; justify-content: center; color: var(--muted); }
 
 .mk { position: absolute; width: 0; height: 0; }
