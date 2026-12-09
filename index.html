@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="현장야장">
+<meta name="theme-color" content="#152b4d">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+<title>현장야장</title>
+</head>
+<body>
+<header id="top">
+  <select id="dongSel" aria-label="동"></select>
+  <select id="floorSel" aria-label="층"></select>
+  <button id="floorDoneBtn" class="tog">층 완료</button>
+  <span class="grow"></span>
+  <button data-view="list">목록</button>
+  <button data-view="check">점검</button>
+  <button data-view="menu">메뉴</button>
+</header>
+
+<main id="viewer">
+  <div id="board"><img id="plan" alt="도면"><div id="marks"></div></div>
+  <div id="empty" class="hidden">
+    <p>도면 묶음이 없습니다.</p>
+    <p>메뉴 → <b>도면 묶음 불러오기</b>에서 PC에서 만든 파일을 고르세요.</p>
+  </div>
+  <div id="hint">도면을 누르면 NO가 생깁니다 · 두 손가락으로 확대</div>
+</main>
+
+<!-- 결함표 한 줄 입력 -->
+<section id="editor" class="sheet hidden">
+  <div class="sheet-head">
+    <b id="edNo">NO-01</b>
+    <span class="grow"></span>
+    <button id="edCopy">다른 층에 복사</button>
+    <button id="edDelete" class="danger">삭제</button>
+    <button id="edClose" class="primary">저장 · 닫기</button>
+  </div>
+  <div class="rowwrap">
+    <table id="edRow">
+      <colgroup><col style="width:9%"><col style="width:9%"><col style="width:8%"><col style="width:16%"><col style="width:7%"><col style="width:7%"><col style="width:7%"><col style="width:6%"><col style="width:6%"><col style="width:12%"><col style="width:7%"><col style="width:6%"></colgroup>
+      <thead><tr>
+        <th>층</th><th>상세위치</th><th>부재</th><th>손상내용</th><th>폭(㎜)</th><th>길이(m)</th>
+        <th>면적(㎡)</th><th>개소</th><th>진행</th><th>원인</th><th>비고</th><th>사진번호</th>
+      </tr></thead>
+      <tbody><tr>
+        <td><input data-f="floor" readonly></td>
+        <td><input data-f="detail"></td>
+        <td><input data-f="member"></td>
+        <td><input data-f="damage"></td>
+        <td><input data-f="width" inputmode="decimal"></td>
+        <td><input data-f="length" inputmode="decimal"></td>
+        <td><input data-f="area" inputmode="decimal"></td>
+        <td><input data-f="count" inputmode="numeric"></td>
+        <td><input data-f="progress"></td>
+        <td><input data-f="cause"></td>
+        <td><input data-f="note"></td>
+        <td><input data-f="photoNo" inputmode="numeric"></td>
+      </tr></tbody>
+    </table>
+  </div>
+  <div class="photos">
+    <label class="btn">사진 찍기<input id="camIn" type="file" accept="image/*" capture="environment" hidden></label>
+    <div id="thumbs"></div>
+  </div>
+</section>
+
+<!-- 목록 / 점검 / 메뉴 -->
+<section id="panel" class="sheet full hidden">
+  <div class="sheet-head"><b id="panelTitle"></b><span class="grow"></span><button id="panelClose" class="primary">닫기</button></div>
+  <div id="panelBody"></div>
+</section>
+
+<div id="dd" class="hidden"></div>
+<div id="writeDlg" class="hidden">
+  <div class="wbox">
+    <b id="writeTitle">직접 쓰기</b>
+    <p>칸 안에 펜으로 쓰세요. 아이패드는 애플펜슬 손글씨, 갤럭시탭은 S펜으로 바로 써집니다. 키보드로 써도 됩니다.</p>
+    <input id="writeIn" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="wbtn"><button id="writeCancel">취소</button><button id="writeOk" class="primary">넣기</button></div>
+  </div>
+</div>
+<div id="toast" class="hidden"></div>
+<input id="packIn" type="file" accept=".json,.pdf,application/json,application/pdf" multiple hidden>
+<input id="dataIn" type="file" accept=".json,application/json" hidden>
+<script src="lib/pdf.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
