@@ -1,7 +1,7 @@
 'use strict';
 // 현장야장: 도면을 눌러 NO를 만들고 결함표 한 줄을 입력한다. 모든 데이터는 이 기기(IndexedDB)에만 저장된다.
 
-const VERSION = '1.11.0';
+const VERSION = '1.13.0';
 const $ = s => document.querySelector(s);
 const pad = n => String(n).padStart(2, '0');
 
@@ -101,8 +101,9 @@ const toast = (msg, ms = 2200) => {
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const recsOf = dong => S.records.filter(r => r.dong === dong).sort((a, b) => a.no - b.no);
 const dongRecs = () => recsOf(S.dong);
-const saveState = () => DB.put('kv', { dong: S.dong, page: S.page }, 'state');
+const saveState = () => DB.put('kv', { dong: S.dong, page: S.page, cur: S.cur?.id || null }, 'state');
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const bld = d => /^\d+$/.test(d) ? d + '동' : d; // '101' → 101동, '본관'·'A동'·'전체'는 그대로
 const noLabel = r => `NO-${pad(r.no)}` + (r.floor ? `(${esc(shortName(r.floor))})` : '');
 
 // ───────── 시작 ─────────
@@ -119,12 +120,15 @@ async function init() {
   S.device = await DB.get('kv', 'device') || '';
   S.exported = await DB.get('kv', 'exported') || 0;
   S.trash = await DB.get('kv', 'trash') || null;
+  S.ptrash = await DB.get('kv', 'ptrash') || null;
   const st = await DB.get('kv', 'state') || {};
   bindUI();
   S.dong = st.dong || null;
   updateTop();
   if (!S.pack?.pdf) { showEmpty(true); if (!S.device) openMenu(); return; }
   await goPage(st.page ? +st.page.slice(1) : 1);
+  const open = st.cur && S.records.find(r => r.id === st.cur); // 카메라 쓰는 동안 아이폰이 앱을 닫았다 열어도 입력창 그대로
+  if (open) { await showRec(open); toast(`${noLabel(open)} 입력 중이던 것을 다시 열었습니다. 사진이 없으면 다시 찍으세요`, 5000); }
   if (!S.device) openMenu();
 }
 
@@ -136,22 +140,34 @@ function showEmpty(on) {
 
 function updateTop() {
   const b = $('#dongBtn');
-  b.textContent = S.dong ? `${S.dong}동 · 끝내기` : '동 시작';
+  b.textContent = S.dong ? `${bld(S.dong)} · 끝내기` : '시작';
   b.classList.toggle('on', !!S.dong);
 }
 
+// 그리는 동안 ▶를 여러 번 눌러도 동시에 여러 쪽을 그리지 않음 (아이폰 메모리). 마지막에 고른 쪽 하나만 그림
 async function goPage(n) {
-  if (!(await openPdf())) { toast(`메뉴 → 도면 불러오기에서 PDF${S.pack?.pdf ? `(${S.pack.pdf})` : ''}를 고르세요`, 6000); return; }
-  n = Math.min(pdfDoc.numPages, Math.max(1, n || 1));
-  $('#pgNo').textContent = `${n} / ${pdfDoc.numPages}쪽`;
-  if (S.page !== 'p' + n) await loadPage('p' + n);
-  saveState();
-  drawMarks();
+  // 이미 열렸으면 기다리지 않음 → 연타한 쪽 수가 바로 쌓임
+  if (!pdfDoc && !(await openPdf())) { toast(`메뉴 → 도면 불러오기에서 PDF${S.pack?.pdf ? `(${S.pack.pdf})` : ''}를 고르세요`, 6000); return; }
+  S.want = Math.min(pdfDoc.numPages, Math.max(1, n || 1));
+  $('#pgNo').textContent = `${S.want} / ${pdfDoc.numPages}쪽`;
+  if (S.loading) return S.loading;
+  S.loading = (async () => {
+    while (S.page !== 'p' + S.want) {
+      const w = S.want;
+      if (!(await loadPage('p' + w)) && S.want === w) break; // 못 그리면 멈춤
+    }
+    S.loading = null;
+    if (S.page) $('#pgNo').textContent = `${S.page.slice(1)} / ${pdfDoc.numPages}쪽`;
+    saveState();
+    drawMarks();
+  })();
+  return S.loading;
 }
+const curPage = () => S.want || +(S.page || 'p1').slice(1);
 
 async function loadPage(page) {
   const blob = await pdfPage(+page.slice(1));
-  if (!blob) return;
+  if (!blob) return false;
   S.page = page;
   if (S.img.url) URL.revokeObjectURL(S.img.url);
   S.img.url = URL.createObjectURL(blob);
@@ -161,33 +177,34 @@ async function loadPage(page) {
   $('#board').style.width = S.img.w + 'px'; $('#board').style.height = S.img.h + 'px';
   showEmpty(false);
   fit();
+  return true;
 }
 
 // [동 시작] → 동 이름만. [○○동 · 끝내기] → 사진 없는 NO를 보여 주고 닫는다
 async function startDong() {
   if (!S.pack?.pdf) { toast('메뉴 → 도면 불러오기에서 건축도면 PDF를 먼저 고르세요', 4000); return; }
-  const dong = normalize('', await askText('시작할 동 (예: 201)', '')).replace(/동$/, '');
-  if (!dong) return;
-  if (!S.pack.단지) {
-    S.pack.단지 = (await askText('단지 이름 (결함표 파일 이름에 씀, 예: 영등포푸르지오아파트)')) || S.pack.pdf.replace(/\.pdf$/i, '');
-    await DB.put('kv', S.pack, 'pack');
+  // 숫자만 쓰면 'NNN동'으로 봄 ('101동'→'101'), 글자가 있으면 그대로 (본관·체육관·A동). 결함표는 건물마다 따로 만들어짐
+  let dong = normalize('', await askText('시작할 건물 (예: 101동, 본관) — 건물이 하나면 비워 두고 넣기', '')).replace(/^(\d+)\s*동$/, '$1');
+  if (!dong) {
+    if (!confirm('건물 이름 없이 시작할까요?\n건물이 하나인 현장이면 "전체"로 NO를 이어서 매기고 결함표도 하나만 만듭니다.')) return;
+    dong = '전체';
   }
   S.dong = dong; saveState(); updateTop(); drawMarks();
   const n = recsOf(dong).length;
-  toast(n ? `${dong}동 이어서 — 지금 NO ${n}개` : `${dong}동 시작 — 도면을 누르면 NO-01`, 3000);
+  toast(n ? `${bld(dong)} 이어서 — 지금 NO ${n}개` : `${bld(dong)} 시작 — 도면을 누르면 NO-01`, 3000);
 }
 
 function endDong() {
   const rs = dongRecs(), bad = rs.filter(r => missing(r).length);
-  openPanel(`${S.dong}동 끝내기`, `
-    <p>NO ${rs.length}개${rs.length ? ` (NO-01 ~ NO-${pad(rs.at(-1).no)})` : ''}. 끝낸 뒤에도 [동 시작]에 같은 동을 쓰면 이어서 할 수 있습니다.</p>
+  openPanel(`${bld(S.dong)} 끝내기`, `
+    <p>NO ${rs.length}개${rs.length ? ` (NO-01 ~ NO-${pad(rs.at(-1).no)})` : ''}. 끝낸 뒤에도 [시작]에 같은 건물을 쓰면 이어서 할 수 있습니다.</p>
     <h3>확인할 것</h3>
     <ul class="warnlist">${bad.length ? bad.map(r => `<li><a href="#" data-id="${r.id}">${noLabel(r)}</a>: ${missing(r).join(', ')} 없음</li>`).join('') : '<li>빈칸 있는 NO 없음</li>'}</ul>
-    <p style="margin-top:18px"><button id="endGo" class="primary">${S.dong}동 끝내기</button></p>`);
+    <p style="margin-top:18px"><button id="endGo" class="primary">${bld(S.dong)} 끝내기</button></p>`);
   $('#panelBody').onclick = async e => {
     const a = e.target.closest('a[data-id]');
     if (a) { e.preventDefault(); closePanel(); await showRec(S.records.find(x => x.id === a.dataset.id)); return; }
-    if (e.target.id === 'endGo') { const d = S.dong; S.dong = null; saveState(); updateTop(); drawMarks(); closePanel(); toast(`${d}동을 끝냈습니다${sinceExport() ? ` · 내보낸 뒤 바뀐 NO ${sinceExport()}개 — 메뉴에서 내보내세요` : ''}`, 5000); }
+    if (e.target.id === 'endGo') { const d = S.dong; S.dong = null; saveState(); updateTop(); drawMarks(); closePanel(); toast(`${bld(d)}을 끝냈습니다${sinceExport() ? ` · 내보낸 뒤 바뀐 NO ${sinceExport()}개 — 메뉴에서 내보내세요` : ''}`, 5000); }
   };
 }
 
@@ -208,13 +225,24 @@ async function openPdf() {
   const file = await DB.get('kv', 'pdf');
   if (!file) return null;
   pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
-  return (pdfDoc = await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise);
+  // 230MB PDF도 통째로 메모리에 올리지 않게 저장된 파일에서 필요한 조각만 읽음 (pdf.js 부분 읽기)
+  const head = new Uint8Array(await file.slice(0, Math.min(file.size, 1 << 20)).arrayBuffer());
+  const tr = new pdfjsLib.PDFDataRangeTransport(file.size, head);
+  tr.requestDataRange = (b, e) => file.slice(b, e).arrayBuffer().then(buf => tr.onDataRange(b, new Uint8Array(buf)));
+  return (pdfDoc = await pdfjsLib.getDocument({ range: tr, rangeChunkSize: 1 << 18, disableAutoFetch: true, disableStream: true }).promise);
 }
+const pageKey = n => `${S.pack?.pdf}|${S.pack?.size || ''}|${n}`;
 async function pdfPage(n) {
   if (pdfCache.has(n)) return pdfCache.get(n);
   if (!(await openPdf())) { toast(`메뉴 → 도면 불러오기에서 PDF(${S.pack.pdf})를 고르세요`, 6000); return null; }
   if (n > pdfDoc.numPages) { toast(`PDF에 ${n}쪽이 없습니다 (전체 ${pdfDoc.numPages}쪽)`, 6000); return null; }
-  toast('도면 그리는 중…', 60000);
+  const saved = await DB.get('pages', pageKey(n)).catch(() => null); // 한 번 그린 쪽은 다시 안 그림
+  if (saved) { pdfCache.set(n, saved); if (pdfCache.size > PDF_CACHE) pdfCache.delete(pdfCache.keys().next().value); return saved; }
+  toast('도면 그리는 중… (쪽마다 처음 한 번만)', 60000);
+  try { return await renderPage(n); }
+  catch (e) { toast(`${n}쪽을 그리지 못했습니다: ${e.message || e}`, 6000); return null; }
+}
+async function renderPage(n) {
   const page = await pdfDoc.getPage(n);
   const v1 = page.getViewport({ scale: 1 });
   const vp = page.getViewport({ scale: Math.min(PDF_W / v1.width, Math.sqrt(PDF_PX / (v1.width * v1.height))) });
@@ -224,8 +252,10 @@ async function pdfPage(n) {
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
   await page.render({ canvasContext: ctx, viewport: vp }).promise;
   page.cleanup();
-  const blob = await new Promise(res => c.toBlob(res, 'image/png'));
+  const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.85)); // PNG보다 작아 저장·메모리 덜 씀
   c.width = c.height = 0; // 아이패드 캔버스 메모리 바로 돌려주기
+  if (!blob) throw new Error('그림 만들기 실패 (메모리 부족 추정)');
+  DB.put('pages', blob, pageKey(n)).catch(() => {});
   pdfCache.set(n, blob);
   if (pdfCache.size > PDF_CACHE) pdfCache.delete(pdfCache.keys().next().value);
   $('#toast').classList.add('hidden');
@@ -396,7 +426,7 @@ function onTap(p, mk) {
   if (u < 0 || v < 0 || u > 1000 || v > 1000) return;
   if (mk) { openRecFromMark(mk.dataset.ids.split(',')); return; }
   if (S.cur) { closeEditor(); return; } // 편집 중이면 닫기만
-  if (!S.dong) { toast('위 [동 시작]을 먼저 누르세요'); return; }
+  if (!S.dong) { toast('위 [시작]을 먼저 누르세요'); return; }
   const bad = dongRecs().find(x => missing(x).length); // 앞 NO를 다 채워야 새 NO
   if (bad) { toast(`${noLabel(bad)} 먼저 채우세요: ${missing(bad).join(', ')}`, 4000); showRec(bad); return; }
   newRec(u, v);
@@ -423,7 +453,7 @@ function drawMarks() {
     el.style.top = rs[0].v / 1000 * S.img.h + 'px';
     el.style.transform = 'scale(var(--inv))'; el.style.transformOrigin = '0 0';
     el.dataset.ids = rs.map(r => r.id).join(',');
-    const lb = (mine ? '' : `${esc(rs[0].dong)}동 `) + noLabel(rs[0]) + (rs.length > 1 ? ` <i>+${rs.length - 1}</i>` : '');
+    const lb = (mine ? '' : `${esc(bld(rs[0].dong))} `) + noLabel(rs[0]) + (rs.length > 1 ? ` <i>+${rs.length - 1}</i>` : '');
     el.innerHTML = `<div class="dot"></div><div class="lb">${lb}</div>`;
     box.appendChild(el);
   }
@@ -443,9 +473,11 @@ function nextPhotoNo() {
 async function newRec(u, v, base) {
   const dong = base?.dong || S.dong;
   const no = Math.max(0, ...S.records.filter(r => r.dong === dong).map(r => r.no)) + 1;
-  // 새 NO는 이 동 마지막 NO의 층·위치·부재·손상·원인·진행·개소·비고를 이어받음. 규모·사진은 결함마다 달라 비워 둠 (다 채워야 넘어가므로 한 번은 봄)
+  // 새 NO는 이 동 마지막 NO의 부재·손상·원인·진행·비고를 이어받음 (층·상세위치는 같은 쪽일 때만 — 다른 층 도면이면 틀린 층이 그대로 통과되므로).
+  // 개소는 늘 1, 규모·사진은 결함마다 달라 비워 둠. 자동으로 채운 원인·비고는 자동 표시도 넘겨 손상을 바꾸면 다시 자동으로 바뀜
   const prev = base ? null : recsOf(dong).at(-1);
-  const keep = prev ? Object.fromEntries(['floor', 'detail', 'member', 'damage', 'cause', 'progress', 'count', 'note'].map(k => [k, prev[k]])) : {};
+  const keepKeys = ['member', 'damage', 'cause', 'progress', 'note', '_autoCause', '_autoNote', ...(prev?.page === S.page ? ['floor', 'detail'] : [])];
+  const keep = prev ? Object.fromEntries(keepKeys.filter(k => prev[k] !== undefined).map(k => [k, prev[k]])) : {};
   const r = Object.assign({
     detail: '', member: '', damage: '', width: '', length: '', area: '',
     count: '1', progress: '정지', cause: '', note: '', photoNo: '', photos: [], floor: '',
@@ -466,15 +498,16 @@ async function deleteRec(r) {
   S.trash = { rec: r, photos }; await DB.put('kv', S.trash, 'trash'); // 마지막 하나만 (메뉴 → 되살리기)
   await DB.del('records', r.id);
   S.records = S.records.filter(x => x !== r);
+  for (const x of recsOf(r.dong).filter(x => x.no > r.no)) { x.no--; await saveRec(x); } // 뒤 번호 당김 (결함표 번호가 빈틈없이)
 }
 
 async function undelete() {
   const { rec, photos } = S.trash;
-  if (S.records.some(x => x.dong === rec.dong && x.no === rec.no)) rec.no = Math.max(...recsOf(rec.dong).map(x => x.no)) + 1; // 그 번호를 이미 다시 썼으면 끝 번호로
+  for (const x of recsOf(rec.dong).filter(x => x.no >= rec.no).reverse()) { x.no++; await saveRec(x); } // 원래 번호 자리로 (뒤 번호 한 칸씩 밂)
   for (const p of photos) await DB.put('photos', p);
   S.records.push(rec); await saveRec(rec);
   S.trash = null; await DB.del('kv', 'trash');
-  drawMarks(); toast(`${rec.dong}동 ${noLabel(rec)} 되살렸습니다`);
+  drawMarks(); toast(`${bld(rec.dong)} ${noLabel(rec)} 되살렸습니다`);
 }
 
 function openRecFromMark(ids) {
@@ -486,11 +519,12 @@ function openRecFromMark(ids) {
 function openEditor(r) {
   S.cur = r;
   $('#editor').classList.remove('hidden');
-  $('#edNo').innerHTML = `${esc(r.dong)}동 ${noLabel(r)}`;
+  $('#edNo').innerHTML = `${esc(bld(r.dong))} ${noLabel(r)}`;
   for (const inp of document.querySelectorAll('#edRow input')) inp.value = r[inp.dataset.f] ?? '';
   closeList();
   renderThumbs();
   drawMarks();
+  saveState();
 }
 
 async function closeEditor() {
@@ -500,6 +534,7 @@ async function closeEditor() {
   closeList();
   S.cur = null;
   $('#editor').classList.add('hidden');
+  saveState();
   await saveRec(r); // 결함표는 따로 쓰므로 빈 NO도 남긴다 (지우기는 [삭제])
   drawMarks();
 }
@@ -509,7 +544,7 @@ function setField(f, v, auto) {
   r[f] = v;
   const inp = document.querySelector(`#edRow input[data-f="${f}"]`);
   if (inp && inp.value !== v) inp.value = v;
-  if (f === 'floor') { $('#edNo').innerHTML = `${esc(r.dong)}동 ${noLabel(r)}`; drawMarks(); }
+  if (f === 'floor') { $('#edNo').innerHTML = `${esc(bld(r.dong))} ${noLabel(r)}`; drawMarks(); }
   if (!auto) applyRules(f);
   saveRec(r);
 }
@@ -615,7 +650,7 @@ function askText(title, init = '') {
     const done = v => { dlg.classList.add('hidden'); inp.blur(); $('#writeOk').onclick = $('#writeCancel').onclick = inp.onkeydown = null; res(v); };
     $('#writeOk').onclick = () => done(inp.value.trim());
     $('#writeCancel').onclick = () => done('');
-    inp.onkeydown = e => { if (e.key === 'Enter') done(inp.value.trim()); };
+    inp.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) done(inp.value.trim()); }; // 한글 조합 중 엔터 무시
   });
 }
 
@@ -665,7 +700,9 @@ async function shrinkPhoto(file) {
 async function addPhoto(file) {
   const r = S.cur;
   if (!r || !file) return;
-  const blob = await shrinkPhoto(file);
+  let blob;
+  try { blob = await shrinkPhoto(file); if (!blob) throw new Error('줄이기 실패'); }
+  catch (e) { toast('사진을 넣지 못했습니다 (다시 찍어 보세요): ' + (e.message || '읽기 실패'), 5000); return; }
   const p = { id: uid(), recordId: r.id, blob, taken: Date.now() };
   await DB.put('photos', p);
   r.photos = [...(r.photos || []), p.id];
@@ -723,7 +760,7 @@ const missing = r => {
 function openRecList() {
   const dong = S.dong || (S.records.length ? S.records.reduce((a, b) => (a.created > b.created ? a : b)).dong : '');
   const rs = recsOf(dong);
-  openPanel(`${dong}동 NO 목록 (${rs.length}개)`, `<table><thead><tr><th>NO</th><th>쪽</th><th>층</th><th>손상내용</th><th>규모</th><th>사진</th></tr></thead><tbody>${
+  openPanel(`${bld(dong)} NO 목록 (${rs.length}개)`, `<table><thead><tr><th>NO</th><th>쪽</th><th>층</th><th>손상내용</th><th>규모</th><th>사진</th></tr></thead><tbody>${
     rs.map(r => `<tr class="click${missing(r).length ? ' warn' : ''}" data-id="${r.id}"><td>${pad(r.no)}</td><td>${(r.page || '').slice(1)}</td><td>${esc(r.floor || '')}</td><td>${esc(r.damage)}</td><td>${esc([r.width, r.length, r.area].filter(x => x && x !== '-').join(' / '))}</td><td>${(r.photos || []).length ? '📷' + r.photos.length : ''}${r.photoNo ? ' #' + esc(r.photoNo) : ''}</td></tr>`).join('')
   }</tbody></table>`);
   $('#panelBody').onclick = async e => {
@@ -742,8 +779,9 @@ async function openMenu() {
     <div><button id="mPack" class="primary">도면 불러오기</button><p><b>건축도면 PDF</b>를 고릅니다. 지금 기록은 지워지지 않습니다.</p></div>
     ${standalone() ? '' : `<p class="warn">⚠ 홈 화면에 추가하지 않고 브라우저로 쓰는 중입니다. 아이폰은 7일 동안 안 열면 사진·기록이 지워질 수 있습니다. 공유 버튼 → 홈 화면에 추가 후 그 아이콘으로 여세요.</p>`}
     <div><button id="mExport" class="primary">기록 내보내기 (전체)</button><p>사진 포함 전체 기록을 파일 하나로 저장합니다. ${sinceExport() ? `<b>내보낸 뒤 바뀐 NO ${sinceExport()}개</b>` : '바뀐 것 없음'}.</p></div>
-    ${S.dong ? `<div><button id="mExportDong">${esc(S.dong)}동만 내보내기</button><p>사진이 많아 전체 파일이 너무 클 때 동마다 나눠 저장합니다.</p></div>` : ''}
-    ${S.trash ? `<div><button id="mUndel">지운 ${esc(S.trash.rec.dong)}동 ${noLabel(S.trash.rec)} 되살리기</button><p>마지막으로 지운 NO 하나를 사진까지 되살립니다.</p></div>` : ''}
+    ${S.dong ? `<div><button id="mExportDong">${esc(bld(S.dong))}만 내보내기</button><p>사진이 많아 전체 파일이 너무 클 때 동마다 나눠 저장합니다.</p></div>` : ''}
+    ${S.trash ? `<div><button id="mUndel">지운 ${esc(bld(S.trash.rec.dong))} ${noLabel(S.trash.rec)} 되살리기</button><p>마지막으로 지운 NO 하나를 사진까지 되살립니다.</p></div>` : ''}
+    ${S.ptrash && S.records.some(r => r.id === S.ptrash.recordId) ? `<div><button id="mUnphoto">지운 사진 되살리기</button><p>${(r => `${esc(bld(r.dong))} ${noLabel(r)}`)(S.records.find(r => r.id === S.ptrash.recordId))}에서 마지막으로 지운 사진 한 장.</p></div>` : ''}
     <div><button id="mImport">기록 파일 불러오기</button><p>내보낸 파일을 다시 넣습니다 (패드 교체·복구용). 같은 기록은 덮어씁니다.</p></div>
     <div><button id="mClear" class="danger">이 패드의 기록 모두 지우기</button><p>내보내기를 먼저 하세요. 되돌릴 수 없습니다.</p></div>
     <p>기록 ${S.records.length}개 · ${used} · 버전 ${VERSION}</p>
@@ -754,6 +792,11 @@ async function openMenu() {
     if (id === 'mExport') exportData();
     if (id === 'mExportDong') exportData(S.dong);
     if (id === 'mUndel') { await undelete(); closePanel(); }
+    if (id === 'mUnphoto') {
+      const r = S.records.find(x => x.id === S.ptrash.recordId);
+      await DB.put('photos', S.ptrash.p); r.photos = [...(r.photos || []), S.ptrash.p.id]; await saveRec(r);
+      S.ptrash = null; await DB.del('kv', 'ptrash'); closePanel(); drawMarks(); toast(`${bld(r.dong)} ${noLabel(r)} 사진을 되살렸습니다`);
+    }
     if (id === 'mImport') $('#dataIn').click();
     if (id === 'mClear' && confirm('이 패드의 결함 기록과 사진을 모두 지웁니다. 되돌릴 수 없습니다. 계속할까요?') && confirm('정말 지울까요?')) {
       await DB.clear('records'); await DB.clear('photos'); S.records = []; drawMarks(); closePanel(); toast('기록을 지웠습니다');
@@ -771,14 +814,15 @@ async function importPack(files) {
   if (!pdf) { toast('건축도면 PDF를 고르세요', 4000); return; }
   toast('도면 읽는 중…', 60000);
   try {
-    await DB.put('kv', new Blob([await pdf.arrayBuffer()], { type: 'application/pdf' }), 'pdf');
-    S.pack = { 단지: S.pack?.단지 || '', pdf: pdf.name };
+    await DB.put('kv', new Blob([pdf], { type: 'application/pdf' }), 'pdf'); // 메모리에 읽지 않고 그대로 저장
+    await DB.clear('pages'); // 옛 도면의 그린 쪽
+    S.pack = { pdf: pdf.name, size: pdf.size };
     await DB.put('kv', S.pack, 'pack');
     pdfDoc?.destroy(); pdfDoc = null; pdfCache.clear();
-    S.page = null;
+    S.page = null; S.want = null;
     closePanel();
     await goPage(1);
-    toast(`도면 ${pdfDoc.numPages}쪽을 넣었습니다. 위 [동 시작]을 누르세요`, 5000);
+    toast(`도면 ${pdfDoc.numPages}쪽을 넣었습니다. 위 [시작]을 누르세요${pdf.size > 80 * 1048576 ? ' (큰 PDF라 쪽마다 처음 열 때 느릴 수 있음)' : ''}`, 5000);
   } catch (e) { toast('불러오기 실패: ' + e.message, 6000); }
 }
 
@@ -786,7 +830,8 @@ async function importPack(files) {
 async function exportData(dong) {
   if (!S.device) { toast('메뉴에서 패드 이름을 먼저 적으세요', 4000); return; }
   const t = new Date(), stamp = `${t.getFullYear()}${pad(t.getMonth() + 1)}${pad(t.getDate())}-${pad(t.getHours())}${pad(t.getMinutes())}`;
-  const name = `야장_${S.pack?.단지 || ''}_${dong ? dong + '동_' : ''}${S.device}_${stamp}.json`;
+  const site = (S.pack?.pdf || '').replace(/\.pdf$/i, '').replace(/[\\/:*?"<>|]/g, '');
+  const name = `야장_${site}_${dong ? bld(dong) + '_' : ''}${S.device}_${stamp}.json`; // 용역명 대신 넣은 도면 PDF 이름
   const recs = dong ? recsOf(dong) : S.records;
   // PC 크롬·엣지: 저장 위치·이름을 고르는 창 (누른 직후에 띄워야 해서 파일 만들기 전에 연다)
   let handle = null;
@@ -795,15 +840,19 @@ async function exportData(dong) {
     catch (e) { if (e.name === 'AbortError') { toast('취소했습니다'); return; } }
   }
   toast('내보내는 중…', 60000);
-  const photos = {};
+  // 사진은 조각마다 바로 Blob에 넣음 (전체를 글자 하나로 만들면 사진 많을 때 아이폰 메모리가 모자람)
+  const head = { type: 'yajang-data', v: 1, 단지: '', device: S.device, exported: new Date().toISOString(),
+    floors: {}, done: {}, records: recs.map(({ _autoCause, _autoNote, ...r }) => r) };
+  const parts = [JSON.stringify(head).slice(0, -1) + ',"photos":{'];
+  let first = true;
   for (const r of recs) for (const pid of r.photos || []) {
     const p = await DB.get('photos', pid);
-    if (p) photos[pid] = await blobToDataURL(p.blob);
+    if (!p) continue;
+    parts.push(new Blob([(first ? '' : ',') + JSON.stringify(pid) + ':"' + (await blobToDataURL(p.blob)) + '"']));
+    first = false;
   }
-  const data = { type: 'yajang-data', v: 1, 단지: S.pack?.단지 || '', device: S.device, exported: new Date().toISOString(),
-    floors: {}, done: {},
-    records: recs.map(({ _autoCause, _autoNote, ...r }) => r), photos };
-  const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
+  parts.push('}}');
+  const file = new File(parts, name, { type: 'application/json' });
   if (handle) {
     const w = await handle.createWritable(); await w.write(file); await w.close();
     await markExported(); toast('저장했습니다: ' + handle.name, 4000); return;
@@ -825,13 +874,15 @@ async function importData(file) {
   try {
     const d = JSON.parse(await file.text());
     if (d.type !== 'yajang-data') throw new Error('기록 파일이 아닙니다');
-    for (const [id, u] of Object.entries(d.photos || {})) {
-      const r = d.records.find(x => (x.photos || []).includes(id));
-      await DB.put('photos', { id, recordId: r?.id, blob: await dataURLToBlob(u), taken: 0 });
+    // 이 패드에 더 최근에 고친 같은 기록이 있으면 그대로 둠 (옛 백업을 넣어도 새 내용이 안 지워지게)
+    const mine = new Map(S.records.map(r => [r.id, r]));
+    const take = d.records.filter(r => !mine.has(r.id) || (r.updated || 0) > (mine.get(r.id).updated || 0));
+    for (const r of take) for (const id of r.photos || []) {
+      if (d.photos?.[id]) await DB.put('photos', { id, recordId: r.id, blob: await dataURLToBlob(d.photos[id]), taken: 0 });
     }
-    for (const r of d.records) await DB.put('records', r);
+    for (const r of take) await DB.put('records', r);
     S.records = await DB.all('records');
-    drawMarks(); closePanel(); toast(`기록 ${d.records.length}개를 넣었습니다`);
+    drawMarks(); closePanel(); toast(`기록 ${take.length}개를 넣었습니다${d.records.length > take.length ? ` (이 패드가 더 최근인 ${d.records.length - take.length}개는 그대로 둠)` : ''}`, 5000);
   } catch (e) { toast('불러오기 실패: ' + e.message, 6000); }
 }
 
@@ -839,8 +890,8 @@ async function importData(file) {
 function bindUI() {
   bindViewer();
   $('#dongBtn').onclick = async () => { await closeEditor(); S.dong ? endDong() : startDong(); };
-  $('#pgPrev').onclick = () => S.page && goPage(+S.page.slice(1) - 1);
-  $('#pgNext').onclick = () => S.page && goPage(+S.page.slice(1) + 1);
+  $('#pgPrev').onclick = () => S.page && goPage(curPage() - 1);
+  $('#pgNext').onclick = () => S.page && goPage(curPage() + 1);
   $('#pgNo').onclick = async () => { if (!S.page) return; const n = parseInt(normalize('photoNo', await askText('몇 쪽으로 갈까요?')), 10); if (n) goPage(n); };
   document.querySelectorAll('#top [data-view]').forEach(b => b.onclick = async () => {
     if (b.dataset.view === 'menu') return openMenu();
@@ -851,7 +902,8 @@ function bindUI() {
   $('#edClose').onclick = closeEditor;
   $('#edDelete').onclick = async () => {
     const r = S.cur;
-    if (!confirm(`NO-${pad(r.no)}을 지울까요? 사진도 같이 지워집니다.`)) return;
+    const after = recsOf(r.dong).filter(x => x.no > r.no).length;
+    if (!confirm(`NO-${pad(r.no)}을 지울까요? 사진도 같이 지워집니다.${after ? `\n뒤 NO ${after}개는 번호가 하나씩 당겨집니다.` : ''}`)) return;
     S.cur = null; $('#editor').classList.add('hidden');
     await deleteRec(r); drawMarks(); toast('지웠습니다 (메뉴에서 되살리기 가능)');
   };
@@ -877,6 +929,8 @@ function bindUI() {
   $('#thumbs').onclick = async e => {
     const pid = e.target.dataset.pid;
     if (!pid || !confirm('이 사진을 지울까요?')) return;
+    const p = await DB.get('photos', pid);
+    if (p) { S.ptrash = { p, recordId: S.cur.id }; await DB.put('kv', S.ptrash, 'ptrash'); } // 메뉴 → 되살리기
     await DB.del('photos', pid);
     S.cur.photos = S.cur.photos.filter(x => x !== pid);
     await saveRec(S.cur); renderThumbs();
