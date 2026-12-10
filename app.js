@@ -1,7 +1,7 @@
 'use strict';
 // 현장야장: 도면을 눌러 NO를 만들고 결함표 한 줄을 입력한다. 모든 데이터는 이 기기(IndexedDB)에만 저장된다.
 
-const VERSION = '1.15.0';
+const VERSION = '1.15.2';
 const $ = s => document.querySelector(s);
 const pad = n => String(n).padStart(2, '0');
 
@@ -51,9 +51,9 @@ const CHIPS = {
     ['누수 (면적)', ['누수', '누수흔적', '누수/백태', '누수흔적/백태']],
     ['마감재 (면적)', ['도장 박리', '도장 박리/박락']],
   ],
-  width: [['폭(㎜)', ['-', ...steps(30)]]],   // 0.1 ~ 3.0
-  length: [['길이(m)', ['-', ...steps(50)]]], // 0.1 ~ 5.0
-  area: [['면적 — 가로(m)를 고르면 세로(m)를 고름', ['-', ...steps(50)]]], // 가로×세로(0.1~5.0) → ㎡로 넣음
+  width: [['폭(㎜)', ['-', ...steps(15)]]],   // 0.1 ~ 1.5
+  length: [['길이(m)', ['-', ...steps(25)]]], // 0.1 ~ 2.5
+  area: [['면적 — 가로(m)를 고르면 세로(m)를 고름', ['-', ...steps(25)]]], // 가로×세로(0.1~2.5) → ㎡로 넣음
   count: [['개소', ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '12', '15', '20']]],
   progress: [['진행여부', ['신규', '정지', '진행', '보수']]],
   cause: [['원인', ['조인트', '우수유입', '철근부식', '노후화', '건조수축', '온도변화', '시공불량', '외력충격', '배관누수', '방수불량']]],
@@ -185,11 +185,13 @@ async function loadPage(page) {
   if (S.img.url) URL.revokeObjectURL(S.img.url);
   S.img.url = URL.createObjectURL(blob);
   const img = $('#plan');
+  $('#sharp').style.display = 'none';
   await new Promise(res => { img.onload = res; img.onerror = res; img.src = S.img.url; });
   S.img.w = img.naturalWidth; S.img.h = img.naturalHeight;
   $('#board').style.width = S.img.w + 'px'; $('#board').style.height = S.img.h + 'px';
   showEmpty(false);
   fit();
+  sharpen();
   return true;
 }
 
@@ -316,8 +318,34 @@ function drawView() {
 // 움직이는 동안만 GPU 층으로 (멈추면 다시 선명하게 그려지도록 뗀다)
 function moving(on) {
   clearTimeout(moving.t);
-  if (on) $('#board').classList.add('moving');
-  else moving.t = setTimeout(() => $('#board').classList.remove('moving'), 150);
+  if (on) { $('#board').classList.add('moving'); clearTimeout(sharpen.t); sharpen.task?.cancel(); }
+  else { moving.t = setTimeout(() => $('#board').classList.remove('moving'), 150); sharpen(); }
+}
+// 확대하면 화면에 보이는 부분만 PDF에서 화면 해상도로 다시 그려 겹친다 (저장된 그림은 쪽 전체라 확대하면 흐림)
+function sharpen() {
+  clearTimeout(sharpen.t);
+  sharpen.t = setTimeout(async () => {
+    const cv = $('#sharp'), n = +(S.page || '').slice(1), v = S.view;
+    sharpen.task?.cancel();
+    const k = v.s * Math.min(devicePixelRatio || 1, 3); // 저장 그림 1px이 화면 몇 픽셀인지
+    if (!n || k <= 1.1 || !(await openPdf())) { cv.style.display = 'none'; return; }
+    const r = $('#viewer').getBoundingClientRect();
+    const x0 = Math.max(0, -v.x / v.s), y0 = Math.max(0, -v.y / v.s);
+    const x1 = Math.min(S.img.w, (r.width - v.x) / v.s), y1 = Math.min(S.img.h, (r.height - v.y) / v.s);
+    if (x1 <= x0 || y1 <= y0) return;
+    const page = await pdfDoc.getPage(n);
+    const base = S.img.w / page.getViewport({ scale: 1 }).width;
+    const c = document.createElement('canvas');
+    c.width = Math.ceil((x1 - x0) * k); c.height = Math.ceil((y1 - y0) * k);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    const task = sharpen.task = page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: base * k, offsetX: -x0 * k, offsetY: -y0 * k }) });
+    try { await task.promise; } catch { c.width = c.height = 0; return; } // 다시 움직여서 취소됨
+    if (S.page !== 'p' + n) { c.width = c.height = 0; return; }
+    cv.width = c.width; cv.height = c.height; cv.getContext('2d').drawImage(c, 0, 0);
+    c.width = c.height = 0;
+    Object.assign(cv.style, { display: 'block', left: x0 + 'px', top: y0 + 'px', width: (x1 - x0) + 'px', height: (y1 - y0) + 'px' });
+  }, 250);
 }
 // 손을 뗀 뒤 미끄러지듯 멈추기
 function fling(vx, vy) {
@@ -629,7 +657,7 @@ function listGroups(f) {
     const used = [...new Set(recsOf(r.dong).map(x => x.floor).filter(Boolean))];
     return [['이 동에서 쓴 층', used], ['추가한 층', (S.custom.floor || []).filter(x => !used.includes(x)), true]];
   }
-  if (f === 'area' && S.areaW) return [[`세로(m) — 가로 ${S.areaW}m × ?`, steps(50)]];
+  if (f === 'area' && S.areaW) return [[`세로(m) — 가로 ${S.areaW}m × ?`, steps(25)]];
   return [...(CHIPS[f] || []), ['추가한 항목', S.custom[f] || [], true]];
 }
 
@@ -668,13 +696,13 @@ function openList(f, append) {
   dd.innerHTML = html;
   const grid = ['width', 'length', 'area', 'count'].includes(f); // 4. 숫자는 5열 버튼 판 (스크롤 없이)
   dd.classList.toggle('grid', grid); dd.style.width = grid ? `min(340px, calc(100vw - 8px))` : '';
+  dd.classList.remove('hidden'); // 숨긴 채로는 폭이 0이라 오른쪽 칸에서 목록이 화면 밖으로 잘림
   // 누른 칸 바로 아래(공간이 없으면 위)에 펼친다
   const c = document.querySelector(`#edRow input[data-f="${f}"]`).getBoundingClientRect();
   const below = innerHeight - c.bottom - 8, above = c.top - 70;
   dd.style.left = Math.max(4, Math.min(c.left, innerWidth - dd.offsetWidth - 4)) + 'px';
   if (below >= 260 || below >= above) { dd.style.top = c.bottom + 'px'; dd.style.bottom = ''; dd.style.maxHeight = below + 'px'; }
   else { dd.style.top = ''; dd.style.bottom = (innerHeight - c.top) + 'px'; dd.style.maxHeight = above + 'px'; }
-  dd.classList.remove('hidden');
   const on = dd.querySelector('.ddi.on');
   dd.scrollTop = on ? on.offsetTop - dd.clientHeight / 2 + 24 : 0;
 }

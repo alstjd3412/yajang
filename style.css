@@ -35,6 +35,7 @@ button:active, .btn:active { filter: brightness(.94); }
 #board.moving { will-change: transform; }
 #plan { display: block; pointer-events: none; }
 #marks { position: absolute; inset: 0; }
+#sharp { position: absolute; display: none; pointer-events: none; }
 #hint { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); background: rgba(21,43,77,.85); color: #fff; padding: 6px 14px; border-radius: 999px; font-size: var(--fs-s); pointer-events: none; white-space: nowrap; }
 #empty { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 6px; align-items: center; justify-content: center; color: var(--muted); }
 
