@@ -1,7 +1,7 @@
 'use strict';
 // 현장야장: 도면을 눌러 NO를 만들고 결함표 한 줄을 입력한다. 모든 데이터는 이 기기(IndexedDB)에만 저장된다.
 
-const VERSION = '1.15.2';
+const VERSION = '1.16.0';
 const $ = s => document.querySelector(s);
 const pad = n => String(n).padStart(2, '0');
 
@@ -122,7 +122,7 @@ async function init() {
   S.exported = await DB.get('kv', 'exported') || 0;
   S.trash = await DB.get('kv', 'trash') || null;
   S.ptrash = await DB.get('kv', 'ptrash') || null;
-  S.opt = { wake: true, cam: false, ...(await DB.get('kv', 'opt') || {}) }; // 화면 켜 두기 · 새 NO에서 바로 카메라
+  S.opt = { wake: true, cam: false, wheel: false, ...(await DB.get('kv', 'opt') || {}) }; // 화면 켜 두기 · 새 NO에서 바로 카메라
   const st = await DB.get('kv', 'state') || {};
   bindUI();
   S.dong = st.dong || null;
@@ -684,6 +684,8 @@ function openList(f, append) {
   document.querySelectorAll('#edRow th, #edRow td').forEach((c, i) => c.classList.toggle('on', ['floor', ...FIELD_ORDER][i % 11] === f));
   const [aw, ah] = (r.areaWH || '').split('×');
   const cur = f === 'area' && r.areaWH ? [S.areaW ? (S.areaW === aw ? ah : '') : aw] : S.areaW ? [] : (r[f] || '').split(/\s*,\s*/);
+  const wheelable = WHEEL.includes(f) && !append && !S.areaW;
+  if (wheelable && S.opt.wheel) return showList(f, wheelHtml(f), 'wheel');
   let html = append ? `<div class="ddcap">덧붙일 것 고르기 · 지금: ${esc(r[f])}</div>` : '';
   for (const [cap, list, mine] of listGroups(f)) {
     if (!list.length) continue;
@@ -692,10 +694,15 @@ function openList(f, append) {
   }
   html += `<div class="ddi act" data-act="add">＋ 목록에 추가</div>`;
   if (MULTI.has(f) && r[f] && !append) html += `<div class="ddi act" data-act="append">＋ 다른 것 덧붙이기</div>`;
+  if (wheelable) html += `<div class="ddi act" data-act="mode">⟳ 숫자 바퀴로 바꾸기</div>`;
   html += `<div class="ddi act" data-act="write">✎ 직접 쓰기</div><div class="ddi act" data-act="clear">지우기</div>`;
+  showList(f, html, ['width', 'length', 'area', 'count'].includes(f) ? 'grid' : ''); // 4. 숫자는 5열 버튼 판 (스크롤 없이)
+}
+function showList(f, html, kind) {
+  const dd = $('#dd');
   dd.innerHTML = html;
-  const grid = ['width', 'length', 'area', 'count'].includes(f); // 4. 숫자는 5열 버튼 판 (스크롤 없이)
-  dd.classList.toggle('grid', grid); dd.style.width = grid ? `min(340px, calc(100vw - 8px))` : '';
+  dd.classList.toggle('grid', kind === 'grid'); dd.classList.toggle('wheel', kind === 'wheel');
+  dd.style.width = kind ? `min(340px, calc(100vw - 8px))` : '';
   dd.classList.remove('hidden'); // 숨긴 채로는 폭이 0이라 오른쪽 칸에서 목록이 화면 밖으로 잘림
   // 누른 칸 바로 아래(공간이 없으면 위)에 펼친다
   const c = document.querySelector(`#edRow input[data-f="${f}"]`).getBoundingClientRect();
@@ -705,6 +712,60 @@ function openList(f, append) {
   else { dd.style.top = ''; dd.style.bottom = (innerHeight - c.top) + 'px'; dd.style.maxHeight = above + 'px'; }
   const on = dd.querySelector('.ddi.on');
   dd.scrollTop = on ? on.offsetTop - dd.clientHeight / 2 + 24 : 0;
+  if (kind === 'wheel') wheelInit();
+}
+
+// 숫자 바퀴: 0~9가 끝없이 돌아가는 자리 2개(면적은 가로·세로 4개). 지금 값, 없으면 지난 NO 값에서 시작
+const WHEEL = ['width', 'length', 'area'], WH = 44, REP = 21; // 칸 높이, 0~9 반복 횟수
+function lastVal(k) {
+  const r = S.cur, prev = S.records.filter(x => x !== r && x.dong === r.dong && x[k]).sort((a, b) => (b.updated || 0) - (a.updated || 0))[0];
+  return prev ? prev[k] : '';
+}
+function digits(t) { // '0.25' → [0, 3], 'abc' → [0, 0]
+  const n = Math.min(9.9, Math.round(parseFloat(t) * 10) / 10 || 0);
+  return [Math.floor(n), Math.round(n * 10) % 10];
+}
+function wheelHtml(f) {
+  const r = S.cur, col = d => `<div class="wc" data-d="${d}">${Array.from({ length: 10 * REP }, (_, i) => `<div>${i % 10}</div>`).join('')}</div>`;
+  const pair = t => { const [a, b] = digits(t); return `${col(a)}<span class="wdot">.</span>${col(b)}`; };
+  let body, from;
+  if (f === 'area') {
+    const wh = r.areaWH || lastVal('areaWH'); from = r.areaWH ? '' : wh ? ' · 지난 NO 값에서 시작' : '';
+    const [w, h] = (wh || '0×0').split('×');
+    body = `${pair(w)}<span class="wdot">×</span>${pair(h)}`;
+  } else {
+    const t = r[f] || lastVal(f); from = r[f] ? '' : t ? ' · 지난 NO 값에서 시작' : '';
+    body = pair(t);
+  }
+  return `<div class="ddcap">${{ width: '폭(㎜)', length: '길이(m)', area: '면적 가로×세로(m)' }[f]} — 굴려서 고르기${from}</div>
+    <div class="whl">${body}</div><div class="wout" id="wOut"></div>
+    <div class="ddi act wok" data-act="wheelOk">넣기</div><div class="ddi act" data-act="mode">▦ 버튼판으로 바꾸기</div>
+    <div class="ddi act" data-act="write">✎ 직접 쓰기</div><div class="ddi act" data-act="clear">지우기</div>`;
+}
+const wheelVals = () => [...document.querySelectorAll('#dd .wc')].map(c => Math.round(c.scrollTop / WH) % 10);
+function wheelOut() {
+  const d = wheelVals(), w = `${d[0]}.${d[1]}`;
+  $('#wOut').textContent = d.length > 2 ? `= ${Math.round(w * `${d[2]}.${d[3]}` * 100) / 100}㎡` : `${w}${S.field === 'width' ? '㎜' : 'm'}`;
+}
+function wheelInit() {
+  const mid = Math.floor(REP / 2) * 10;
+  document.querySelectorAll('#dd .wc').forEach(c => {
+    c.scrollTop = (mid + +c.dataset.d) * WH;
+    c.addEventListener('scroll', () => {
+      clearTimeout(c.t);
+      c.t = setTimeout(() => { // 끝 가까이 가면 같은 숫자의 가운데 칸으로 몰래 옮겨 끝없이 돌게
+        const i = Math.round(c.scrollTop / WH);
+        if (i < 30 || i > 10 * REP - 30) c.scrollTop = (mid + i % 10) * WH;
+        wheelOut();
+      }, 120);
+    }, { passive: true });
+  });
+  wheelOut();
+}
+function setArea(w, h) {
+  const r = S.cur, a = String(Math.round(w * h * 100) / 100), wh = `${w}×${h}`;
+  closeList(); setField('area', a); r.areaWH = wh; saveRec(r);
+  $('#edRow input[data-f="area"]').value = shown(r, 'area'); toast(`면적 ${a}㎡ (${wh})`, 1500); nextEmpty('area');
 }
 
 // 큰 입력 창: 애플펜슬(손글씨)·S펜(펜으로 쓰기)이 글자로 바꿔 넣는다. 취소하면 ''.
@@ -735,6 +796,12 @@ function onListPick(el) {
   if (act === 'append') { openList(f, true); return; }
   if (act === 'add') { addListItem(f); return; }
   if (act === 'clear') { setField(f, ''); closeList(); return; }
+  if (act === 'mode') { S.opt.wheel = !S.opt.wheel; DB.put('kv', S.opt, 'opt'); openList(f); return; } // 고른 방식은 다음에도 그대로
+  if (act === 'wheelOk') {
+    const d = wheelVals(), w = `${d[0]}.${d[1]}`;
+    if (f === 'area') { const h = `${d[2]}.${d[3]}`; if (+w && +h) setArea(w, h); else { setField(f, ''); closeList(); } return; }
+    setField(f, +w ? w : ''); closeList(); nextEmpty(f); return; // 0.0은 비움
+  }
   if (act === 'write') { // 펜·키보드로 직접 쓰기
     closeList();
     askText('직접 쓰기', S.append ? '' : r[f]).then(t => {
@@ -747,11 +814,7 @@ function onListPick(el) {
   const v = el.dataset.v;
   if (f === 'area' && v !== '-' && !S.append) { // 가로 → 세로 → 두 값을 곱한 ㎡ (결함표 H열은 ㎡ 숫자)
     if (!S.areaW && (CHIPS.area[0][1].includes(v))) { S.areaW = v; openList('area'); return; }
-    if (S.areaW) {
-      const a = String(Math.round(S.areaW * v * 100) / 100), wh = `${S.areaW}×${v}`;
-      closeList(); setField('area', a); r.areaWH = wh; saveRec(r);
-      $('#edRow input[data-f="area"]').value = shown(r, 'area'); toast(`면적 ${a}㎡ (${wh})`, 1500); nextEmpty('area'); return;
-    }
+    if (S.areaW) { setArea(S.areaW, v); return; }
   }
   if (S.append) {
     const list = r[f].split(/\s*,\s*/).filter(Boolean);
@@ -868,6 +931,7 @@ async function openMenu() {
     ${S.ptrash && S.records.some(r => r.id === S.ptrash.recordId) ? `<div><button id="mUnphoto">지운 사진 되살리기</button><p>${(r => `${esc(bld(r.dong))} ${noLabel(r)}`)(S.records.find(r => r.id === S.ptrash.recordId))}에서 마지막으로 지운 사진 한 장.</p></div>` : ''}
     <label class="opt"><input type="checkbox" id="oWake" ${S.opt.wake ? 'checked' : ''}> [시작]한 동안 화면 켜 두기 (3분 안 만지면 꺼짐)</label>
     <label class="opt"><input type="checkbox" id="oCam" ${S.opt.cam ? 'checked' : ''}> 새 NO를 만들면 바로 카메라 열기</label>
+    <label class="opt"><input type="checkbox" id="oWheel" ${S.opt.wheel ? 'checked' : ''}> 폭·길이·면적을 숫자 바퀴로 고르기 (끄면 버튼판)</label>
     <div><button id="mImport">기록 파일 불러오기</button><p>내보낸 파일을 다시 넣습니다 (패드 교체·복구용). 같은 기록은 더 최근에 고친 쪽만 남깁니다.</p></div>
     <div><button id="mClear" class="danger">이 패드의 기록 모두 지우기</button><p>내보내기를 먼저 하세요. 되돌릴 수 없습니다.</p></div>
     <p>기록 ${S.records.length}개 · ${used} · 버전 ${VERSION}</p>
@@ -888,7 +952,7 @@ async function openMenu() {
       await DB.clear('records'); await DB.clear('photos'); S.records = []; drawMarks(); closePanel(); toast('기록을 지웠습니다');
     }
   };
-  $('#oWake').onchange = $('#oCam').onchange = async () => { S.opt = { wake: $('#oWake').checked, cam: $('#oCam').checked }; await DB.put('kv', S.opt, 'opt'); wake(); };
+  $('#oWake').onchange = $('#oCam').onchange = $('#oWheel').onchange = async () => { S.opt = { wake: $('#oWake').checked, cam: $('#oCam').checked, wheel: $('#oWheel').checked }; await DB.put('kv', S.opt, 'opt'); wake(); };
   $('#devName').onchange = async e => { S.device = e.target.value.trim(); await DB.put('kv', S.device, 'device'); toast('패드 이름 저장'); };
 }
 
