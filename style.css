@@ -74,6 +74,14 @@ button:active, .btn:active { filter: brightness(.94); }
 #edRow input:not([readonly]) { background: #fffbe6; outline: 2px solid #f0a500; outline-offset: -2px; cursor: text; }
 
 /* 칸을 누르면 펼쳐지는 목록 */
+#combos { display: flex; gap: 6px; overflow-x: auto; padding: 0 0 8px; -webkit-overflow-scrolling: touch; }
+#combos button { flex: 0 0 auto; height: 36px; font-size: var(--fs-s); background: #eef2f7; }
+#flUp, #flDn { height: 36px; padding: 0 8px; font-size: var(--fs-s); }
+#dd.grid { display: flex; flex-wrap: wrap; align-content: flex-start; }
+#dd.grid .ddcap, #dd.grid .ddi.act { flex: 0 0 100%; }
+#dd.grid .ddi[data-v] { flex: 0 0 20%; padding: 0; text-align: center; border-left: 1px solid #f0f2f5; }
+.menu label.opt { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
+.menu label.opt input { width: 22px; height: 22px; }
 #dd { position: fixed; z-index: 40; width: 280px; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; background: #fff; border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 8px 24px rgba(0,0,0,.2); }
 .ddcap { position: sticky; top: 0; background: #eef2f7; color: var(--muted); font-size: var(--fs-s); padding: 6px 14px; }
 .ddi { padding: 0 16px; height: 48px; line-height: 48px; font-size: var(--fs-m); cursor: pointer; border-top: 1px solid #f0f2f5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -137,11 +145,12 @@ button:active, .btn:active { filter: brightness(.94); }
   #pg #pgNo { flex: 1 1 auto; }
   .sheet { max-height: 72vh; padding: 10px 10px calc(10px + env(safe-area-inset-bottom)); }
   .sheet-head { flex-wrap: wrap; }
-  #edNo { flex: 1 1 100%; }
+  #edNo { flex: 1 1 auto; }
+  #editor .sheet-head .grow { flex: 0 0 100%; height: 0; } /* 1줄: NO·층▲▼, 2줄: 복사·삭제·저장 */
   #panelBody { overflow-x: auto; }
   #panelBody table { font-size: var(--fs-s); min-width: 600px; }
   #panelBody th, #panelBody td { padding: 8px 3px; }
-  #dd { width: min(280px, calc(100vw - 8px)); }
+  #dd:not(.grid) { width: min(280px, calc(100vw - 8px)); }
 }
 
 #panelBody .menu p.warn { color: #b45309; font-weight: 600; }

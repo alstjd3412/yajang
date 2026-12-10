@@ -1,7 +1,7 @@
 'use strict';
 // 현장야장: 도면을 눌러 NO를 만들고 결함표 한 줄을 입력한다. 모든 데이터는 이 기기(IndexedDB)에만 저장된다.
 
-const VERSION = '1.13.0';
+const VERSION = '1.15.0';
 const $ = s => document.querySelector(s);
 const pad = n => String(n).padStart(2, '0');
 
@@ -40,20 +40,20 @@ const DB = (() => {
 })();
 
 // ───────── 선택지 ─────────
+const steps = (n, d = 0.1) => Array.from({ length: n }, (_, i) => ((i + 1) * d).toFixed(1)); // 0.1, 0.2 … (n개)
 const CHIPS = {
-  detail: [['위치', ['계단실', '복도', '엘리베이터홀', '세대', '외벽', '옥상', '기계실', 'PIT', '주차장']]],
-  member: [['부재', ['벽체', '슬래브', '기둥', '큰 보', '작은보', '조적벽체', '블록벽체', '파라펫', '마감재', '바닥 마감재', '천장 마감재', '슬래브+벽체']]],
+  // 실제 결함표 39개에서 자주 쓴 것 (그 밖은 ＋ 목록에 추가 / 덧붙이기)
+  detail: [['위치', ['계단실', 'PS실', 'EPS실', 'EV홀', '복도', '주차장', 'PIT', '대피공간', '옥상', '외벽']]],
+  member: [['부재', ['벽체', '슬래브', '기둥', '보', '조적벽체', '블록벽체', '파라펫', '마감재']]],
   damage: [
     ['균열 (폭·길이)', ['균열', '수직균열', '수평균열', '경사균열', '수직/수평균열', '망상균열', '이질부위 균열']],
     ['콘크리트 (면적)', ['콘크리트 박리', '콘크리트 박락', '콘크리트 박리/박락', '철근노출', '철근노출/부식']],
     ['누수 (면적)', ['누수', '누수흔적', '누수/백태', '누수흔적/백태']],
     ['마감재 (면적)', ['도장 박리', '도장 박리/박락']],
   ],
-  width: [['폭(㎜)', ['-', '0.05', '0.1', '0.15', '0.2', '0.25', '0.3', '0.35', '0.4', '0.45', '0.5', '0.6', '0.7', '0.8', '0.9', '1.0', '1.2', '1.5', '2.0', '2.5', '3.0', '4.0', '5.0']]],
-  length: [['길이(m)', ['-', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '1.0', '1.2', '1.4', '1.5', '1.6', '1.8', '2.0', '2.2', '2.5', '2.8',
-    '3.0', '3.5', '4.0', '4.5', '5.0', '6.0', '7.0', '8.0', '9.0', '10.0', '12.0', '15.0', '20.0']]],
-  area: [['면적(㎡)', ['-', '0.01', '0.02', '0.03', '0.04', '0.05', '0.06', '0.08', '0.1', '0.12', '0.15', '0.16', '0.2', '0.25', '0.3', '0.35', '0.4', '0.45',
-    '0.5', '0.6', '0.7', '0.8', '0.9', '1.0', '1.2', '1.5', '2.0', '2.5', '3.0', '4.0', '5.0', '10.0']]],
+  width: [['폭(㎜)', ['-', ...steps(30)]]],   // 0.1 ~ 3.0
+  length: [['길이(m)', ['-', ...steps(50)]]], // 0.1 ~ 5.0
+  area: [['면적 — 가로(m)를 고르면 세로(m)를 고름', ['-', ...steps(50)]]], // 가로×세로(0.1~5.0) → ㎡로 넣음
   count: [['개소', ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '12', '15', '20']]],
   progress: [['진행여부', ['신규', '정지', '진행', '보수']]],
   cause: [['원인', ['조인트', '우수유입', '철근부식', '노후화', '건조수축', '온도변화', '시공불량', '외력충격', '배관누수', '방수불량']]],
@@ -61,18 +61,18 @@ const CHIPS = {
 };
 const MULTI = new Set(['damage', 'cause']); // 여러 개 고르기 가능 (", "로 잇는다)
 const CRACK = new Set(CHIPS.damage[0][1]);
-const NONSTRUCT = new Set(['조적벽체', '블록벽체', '파라펫', '마감재', '바닥 마감재', '천장 마감재', '슬래브+벽체']);
+const NONSTRUCT = new Set(['조적벽체', '블록벽체', '파라펫', '마감재', '바닥 마감재', '천장 마감재', '슬래브+벽체']); // 뒤 셋은 옛 기록·추가 항목용
 const CAUSE_OF = d => CRACK.has(d) ? '조인트' : d.startsWith('누수') ? '우수유입'
   : d.startsWith('철근') || d.includes('철근노출') ? '철근부식' : '노후화';
-const FIELD_ORDER = ['detail', 'member', 'damage', 'width', 'length', 'area', 'count', 'progress', 'cause', 'note', 'photoNo'];
+const FIELD_ORDER = ['detail', 'member', 'damage', 'width', 'length', 'area', 'count', 'progress', 'cause', 'note'];
 
 // 손글씨 약어 → 결함표 용어
 const ABBR = {
   damage: [[/V\s*\+\s*H(\s*[·.\s]?\s*C)?/gi, '수직/수평균열'], [/H\s*[·.\s]?\s*C/gi, '수평균열'], [/V\s*[·.\s]?\s*C/gi, '수직균열'],
     [/누흔\s*\+\s*백태/g, '누수흔적/백태'], [/누흔/g, '누수흔적'], [/박리\s*\+\s*박락/g, '박리/박락']],
-  member: [[/^W$/i, '벽체'], [/^S$/i, '슬래브'], [/^C$/i, '기둥'], [/^B$/i, '큰 보']],
+  member: [[/^W$/i, '벽체'], [/^S$/i, '슬래브'], [/^C$/i, '기둥'], [/^B$/i, '보']],
 };
-const NUMERIC = new Set(['width', 'length', 'area', 'count', 'photoNo']);
+const NUMERIC = new Set(['width', 'length', 'area', 'count']);
 function normalize(f, v) {
   v = (v || '').trim();
   for (const [re, to] of ABBR[f] || []) v = v.replace(re, to);
@@ -104,6 +104,7 @@ const dongRecs = () => recsOf(S.dong);
 const saveState = () => DB.put('kv', { dong: S.dong, page: S.page, cur: S.cur?.id || null }, 'state');
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const bld = d => /^\d+$/.test(d) ? d + '동' : d; // '101' → 101동, '본관'·'A동'·'전체'는 그대로
+const shown = (r, f) => f === 'area' && r.areaWH && r.area ? `${r.area} (${r.areaWH})` : (r[f] ?? ''); // 칸에 보이는 글자
 const noLabel = r => `NO-${pad(r.no)}` + (r.floor ? `(${esc(shortName(r.floor))})` : '');
 
 // ───────── 시작 ─────────
@@ -121,10 +122,12 @@ async function init() {
   S.exported = await DB.get('kv', 'exported') || 0;
   S.trash = await DB.get('kv', 'trash') || null;
   S.ptrash = await DB.get('kv', 'ptrash') || null;
+  S.opt = { wake: true, cam: false, ...(await DB.get('kv', 'opt') || {}) }; // 화면 켜 두기 · 새 NO에서 바로 카메라
   const st = await DB.get('kv', 'state') || {};
   bindUI();
   S.dong = st.dong || null;
   updateTop();
+  wake();
   if (!S.pack?.pdf) { showEmpty(true); if (!S.device) openMenu(); return; }
   await goPage(st.page ? +st.page.slice(1) : 1);
   const open = st.cur && S.records.find(r => r.id === st.cur); // 카메라 쓰는 동안 아이폰이 앱을 닫았다 열어도 입력창 그대로
@@ -138,10 +141,20 @@ function showEmpty(on) {
   $('#hint').classList.toggle('hidden', on);
 }
 
+// 5. [시작]한 동안만 화면 켜 둠. 3분 안 만지면 풀어서 폰이 평소처럼 꺼지게 (배터리). 앱을 내리면 폰이 알아서 풂
+async function wake() {
+  clearTimeout(wake.t);
+  const want = S.opt?.wake && S.dong && document.visibilityState === 'visible' && 'wakeLock' in navigator;
+  if (!want) { wake.lock?.release().catch(() => {}); wake.lock = null; return; }
+  if (!wake.lock || wake.lock.released) wake.lock = await navigator.wakeLock.request('screen').catch(() => null);
+  wake.t = setTimeout(() => { wake.lock?.release().catch(() => {}); wake.lock = null; }, 180000);
+}
+
 function updateTop() {
   const b = $('#dongBtn');
   b.textContent = S.dong ? `${bld(S.dong)} · 끝내기` : '시작';
   b.classList.toggle('on', !!S.dong);
+  wake();
 }
 
 // 그리는 동안 ▶를 여러 번 눌러도 동시에 여러 쪽을 그리지 않음 (아이폰 메모리). 마지막에 고른 쪽 하나만 그림
@@ -200,11 +213,14 @@ function endDong() {
     <p>NO ${rs.length}개${rs.length ? ` (NO-01 ~ NO-${pad(rs.at(-1).no)})` : ''}. 끝낸 뒤에도 [시작]에 같은 건물을 쓰면 이어서 할 수 있습니다.</p>
     <h3>확인할 것</h3>
     <ul class="warnlist">${bad.length ? bad.map(r => `<li><a href="#" data-id="${r.id}">${noLabel(r)}</a>: ${missing(r).join(', ')} 없음</li>`).join('') : '<li>빈칸 있는 NO 없음</li>'}</ul>
-    <p style="margin-top:18px"><button id="endGo" class="primary">${bld(S.dong)} 끝내기</button></p>`);
+    ${(np => np.length ? `<p>사진 없는 NO ${np.length}개 (결함표 사진번호 '-'): ${np.map(r => `<a href="#" data-id="${r.id}">${noLabel(r)}</a>`).join(', ')}</p>` : '')(rs.filter(r => !r.copy && !(r.photos || []).length))}
+    <p style="margin-top:18px"><button id="endExport" class="primary">내보내고 끝내기</button> <button id="endGo">그냥 끝내기</button></p>
+    <p>내보내기: 공유 창에서 카카오톡 '나와의 채팅'·파일(iCloud Drive) 등을 고르면 PC에서 받습니다.</p>`);
   $('#panelBody').onclick = async e => {
     const a = e.target.closest('a[data-id]');
     if (a) { e.preventDefault(); closePanel(); await showRec(S.records.find(x => x.id === a.dataset.id)); return; }
-    if (e.target.id === 'endGo') { const d = S.dong; S.dong = null; saveState(); updateTop(); drawMarks(); closePanel(); toast(`${bld(d)}을 끝냈습니다${sinceExport() ? ` · 내보낸 뒤 바뀐 NO ${sinceExport()}개 — 메뉴에서 내보내세요` : ''}`, 5000); }
+    if (e.target.id === 'endExport' && !(await exportData(S.dong))) return; // 취소하면 안 끝냄
+    if (e.target.id === 'endGo' || e.target.id === 'endExport') { const d = S.dong; S.dong = null; saveState(); updateTop(); drawMarks(); closePanel(); toast(`${bld(d)}을 끝냈습니다${sinceExport() ? ` · 내보낸 뒤 바뀐 NO ${sinceExport()}개 — 메뉴에서 내보내세요` : ''}`, 5000); }
   };
 }
 
@@ -429,6 +445,7 @@ function onTap(p, mk) {
   if (!S.dong) { toast('위 [시작]을 먼저 누르세요'); return; }
   const bad = dongRecs().find(x => missing(x).length); // 앞 NO를 다 채워야 새 NO
   if (bad) { toast(`${noLabel(bad)} 먼저 채우세요: ${missing(bad).join(', ')}`, 4000); showRec(bad); return; }
+  if (S.opt.cam) $('#camIn').click(); // shortcut: 사진은 고른 뒤 S.cur(곧 만들어질 NO)에 들어감
   newRec(u, v);
 }
 
@@ -465,9 +482,33 @@ function saveRec(r) {
   return DB.put('records', r).catch(e => toast('저장 실패: ' + e.message, 5000));
 }
 
-function nextPhotoNo() {
-  const d = S.cur?.dong || S.dong;
-  return Math.max(0, ...S.records.filter(r => r.dong === d).map(r => parseInt(r.photoNo, 10) || 0)) + 1;
+
+// 3. 층 한 칸 위·아래 (지상1층 아래는 지하1층)
+function stepFloor(d) {
+  const r = S.cur, f = r?.floor || '';
+  let m, n;
+  if ((m = f.match(/^지상(\d+)층$/))) n = +m[1] + d;
+  else if ((m = f.match(/^지하(\d+)층$/))) n = -m[1] + d;
+  else { toast(f ? `${f}은 ▲▼로 못 바꿉니다. 층 칸을 누르세요` : '층 칸을 먼저 고르세요'); return; }
+  if (n === 0) n = d > 0 ? 1 : -1;
+  setField('floor', n > 0 ? `지상${n}층` : `지하${-n}층`);
+}
+
+// 2. 최근에 쓴 조합 (상세위치·부재·손상·폭) — 한 번 누르면 네 칸이 같이 들어감
+function recentCombos() {
+  const seen = new Set(), out = [];
+  for (const r of [...S.records].sort((a, b) => b.updated - a.updated)) {
+    if (r === S.cur || !r.detail || !r.member || !r.damage) continue;
+    const c = { detail: r.detail, member: r.member, damage: r.damage, width: r.width || '' }, k = JSON.stringify(c);
+    if (!seen.has(k)) { seen.add(k); out.push(c); }
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+function renderCombos() {
+  S.combos = recentCombos();
+  $('#combos').innerHTML = S.combos.map((c, i) => `<button data-i="${i}">${esc([c.detail, c.member, c.damage, c.width && c.width !== '-' ? c.width + '㎜' : ''].filter(Boolean).join(' · '))}</button>`).join('');
+  $('#combos').classList.toggle('hidden', !S.combos.length);
 }
 
 async function newRec(u, v, base) {
@@ -480,7 +521,7 @@ async function newRec(u, v, base) {
   const keep = prev ? Object.fromEntries(keepKeys.filter(k => prev[k] !== undefined).map(k => [k, prev[k]])) : {};
   const r = Object.assign({
     detail: '', member: '', damage: '', width: '', length: '', area: '',
-    count: '1', progress: '정지', cause: '', note: '', photoNo: '', photos: [], floor: '',
+    count: '1', progress: '정지', cause: '', note: '', photos: [], floor: '',
   }, keep, base || {}, {
     id: uid(), dong, no, page: base?.page || S.page, u, v,
     device: S.device, created: Date.now(), updated: Date.now(),
@@ -520,9 +561,10 @@ function openEditor(r) {
   S.cur = r;
   $('#editor').classList.remove('hidden');
   $('#edNo').innerHTML = `${esc(bld(r.dong))} ${noLabel(r)}`;
-  for (const inp of document.querySelectorAll('#edRow input')) inp.value = r[inp.dataset.f] ?? '';
+  for (const inp of document.querySelectorAll('#edRow input')) inp.value = shown(r, inp.dataset.f);
   closeList();
   renderThumbs();
+  renderCombos();
   drawMarks();
   saveState();
 }
@@ -542,8 +584,9 @@ async function closeEditor() {
 function setField(f, v, auto) {
   const r = S.cur;
   r[f] = v;
+  if (f === 'area') r.areaWH = ''; // 가로×세로로 고르면 onListPick이 다시 채움
   const inp = document.querySelector(`#edRow input[data-f="${f}"]`);
-  if (inp && inp.value !== v) inp.value = v;
+  if (inp && inp.value !== shown(r, f)) inp.value = shown(r, f);
   if (f === 'floor') { $('#edNo').innerHTML = `${esc(bld(r.dong))} ${noLabel(r)}`; drawMarks(); }
   if (!auto) applyRules(f);
   saveRec(r);
@@ -586,11 +629,7 @@ function listGroups(f) {
     const used = [...new Set(recsOf(r.dong).map(x => x.floor).filter(Boolean))];
     return [['이 동에서 쓴 층', used], ['추가한 층', (S.custom.floor || []).filter(x => !used.includes(x)), true]];
   }
-  if (f === 'photoNo') {
-    // 비어 있으면 이 동의 마지막 사진 번호 +1 근처를 보여 준다
-    const n = parseInt(r.photoNo, 10) || nextPhotoNo();
-    return [['카메라 사진 번호', Array.from({ length: 26 }, (_, i) => String(Math.max(1, n - 5) + i))]];
-  }
+  if (f === 'area' && S.areaW) return [[`세로(m) — 가로 ${S.areaW}m × ?`, steps(50)]];
   return [...(CHIPS[f] || []), ['추가한 항목', S.custom[f] || [], true]];
 }
 
@@ -598,10 +637,8 @@ function listGroups(f) {
 async function addListItem(f) {
   const v = normalize(f, await askText('목록에 추가'));
   if (!v) { openList(f, S.append); return; }
-  if (f !== 'photoNo') {
-    const all = listGroups(f).flatMap(g => g[1]);
-    if (!all.includes(v)) { S.custom[f] = [...(S.custom[f] || []), v]; await DB.put('kv', S.custom, 'custom'); }
-  }
+  const all = listGroups(f).flatMap(g => g[1]);
+  if (!all.includes(v)) { S.custom[f] = [...(S.custom[f] || []), v]; await DB.put('kv', S.custom, 'custom'); }
   onListPick({ dataset: { v } });
 }
 
@@ -616,8 +653,9 @@ async function removeListItem(f, v) {
 function openList(f, append) {
   const r = S.cur, dd = $('#dd');
   S.field = f; S.append = !!append;
-  document.querySelectorAll('#edRow th, #edRow td').forEach((c, i) => c.classList.toggle('on', ['floor', ...FIELD_ORDER][i % 12] === f));
-  const cur = f === 'photoNo' && !r.photoNo ? [String(nextPhotoNo())] : (r[f] || '').split(/\s*,\s*/);
+  document.querySelectorAll('#edRow th, #edRow td').forEach((c, i) => c.classList.toggle('on', ['floor', ...FIELD_ORDER][i % 11] === f));
+  const [aw, ah] = (r.areaWH || '').split('×');
+  const cur = f === 'area' && r.areaWH ? [S.areaW ? (S.areaW === aw ? ah : '') : aw] : S.areaW ? [] : (r[f] || '').split(/\s*,\s*/);
   let html = append ? `<div class="ddcap">덧붙일 것 고르기 · 지금: ${esc(r[f])}</div>` : '';
   for (const [cap, list, mine] of listGroups(f)) {
     if (!list.length) continue;
@@ -628,10 +666,12 @@ function openList(f, append) {
   if (MULTI.has(f) && r[f] && !append) html += `<div class="ddi act" data-act="append">＋ 다른 것 덧붙이기</div>`;
   html += `<div class="ddi act" data-act="write">✎ 직접 쓰기</div><div class="ddi act" data-act="clear">지우기</div>`;
   dd.innerHTML = html;
+  const grid = ['width', 'length', 'area', 'count'].includes(f); // 4. 숫자는 5열 버튼 판 (스크롤 없이)
+  dd.classList.toggle('grid', grid); dd.style.width = grid ? `min(340px, calc(100vw - 8px))` : '';
   // 누른 칸 바로 아래(공간이 없으면 위)에 펼친다
   const c = document.querySelector(`#edRow input[data-f="${f}"]`).getBoundingClientRect();
   const below = innerHeight - c.bottom - 8, above = c.top - 70;
-  dd.style.left = Math.max(4, Math.min(c.left, innerWidth - 284)) + 'px';
+  dd.style.left = Math.max(4, Math.min(c.left, innerWidth - dd.offsetWidth - 4)) + 'px';
   if (below >= 260 || below >= above) { dd.style.top = c.bottom + 'px'; dd.style.bottom = ''; dd.style.maxHeight = below + 'px'; }
   else { dd.style.top = ''; dd.style.bottom = (innerHeight - c.top) + 'px'; dd.style.maxHeight = above + 'px'; }
   dd.classList.remove('hidden');
@@ -655,6 +695,7 @@ function askText(title, init = '') {
 }
 
 function closeList() {
+  S.areaW = null; // 면적 가로만 고르고 닫으면 버림
   $('#dd').classList.add('hidden');
   document.querySelectorAll('#edRow th, #edRow td').forEach(c => c.classList.remove('on'));
 }
@@ -676,12 +717,28 @@ function onListPick(el) {
     return;
   }
   const v = el.dataset.v;
+  if (f === 'area' && v !== '-' && !S.append) { // 가로 → 세로 → 두 값을 곱한 ㎡ (결함표 H열은 ㎡ 숫자)
+    if (!S.areaW && (CHIPS.area[0][1].includes(v))) { S.areaW = v; openList('area'); return; }
+    if (S.areaW) {
+      const a = String(Math.round(S.areaW * v * 100) / 100), wh = `${S.areaW}×${v}`;
+      closeList(); setField('area', a); r.areaWH = wh; saveRec(r);
+      $('#edRow input[data-f="area"]').value = shown(r, 'area'); toast(`면적 ${a}㎡ (${wh})`, 1500); nextEmpty('area'); return;
+    }
+  }
   if (S.append) {
     const list = r[f].split(/\s*,\s*/).filter(Boolean);
     if (!list.includes(v)) list.push(v);
     setField(f, list.join(', '));
   } else setField(f, v);
   closeList();
+  if (!S.append) nextEmpty(f);
+}
+// 1. 하나 고르면 다음 빈칸 목록을 바로 엶 (다 찼으면 안 엶)
+function nextEmpty(f) {
+  const r = S.cur; if (!r) return;
+  const order = ['floor', ...FIELD_ORDER];
+  const n = order.slice(order.indexOf(f) + 1).find(k => !r[k]);
+  if (n) setTimeout(() => S.cur === r && openList(n), 120);
 }
 
 // ───────── 사진 ─────────
@@ -733,8 +790,8 @@ async function openCopy() {
   const t = await askText(`${noLabel(r)} 같은 자리에 복사 — 층을 쉼표로 (예: 21층,20층) 또는 개수 (예: 3)`);
   if (!t) return;
   const floors = /^\d+$/.test(t.trim()) ? Array(+t.trim()).fill('') : expandFloors(t);
-  const base = { dong: r.dong, page: r.page, photoNo: '', copy: true };
-  for (const k of ['detail', 'member', 'damage', 'width', 'length', 'area', 'count', 'progress', 'cause', 'note']) base[k] = r[k];
+  const base = { dong: r.dong, page: r.page, copy: true };
+  for (const k of ['detail', 'member', 'damage', 'width', 'length', 'area', 'areaWH', 'count', 'progress', 'cause', 'note']) base[k] = r[k];
   for (const floor of floors) await newRec(r.u, r.v, { ...base, floor });
   drawMarks(); toast(`${floors.length}개 복사했습니다`);
 }
@@ -753,7 +810,6 @@ const missing = r => {
   const m = [['floor', '층'], ['detail', '상세위치'], ['member', '부재'], ['damage', '손상내용']].filter(([k]) => !r[k]).map(x => x[1]);
   if (![r.width, r.length, r.area].some(x => x && x !== '-')) m.push('규모');
   for (const [k, n] of [['count', '개소'], ['progress', '진행'], ['cause', '원인']]) if (!r[k]) m.push(n);
-  if (!r.copy && !(r.photos || []).length && !r.photoNo) m.push('사진');
   return m;
 };
 
@@ -761,7 +817,7 @@ function openRecList() {
   const dong = S.dong || (S.records.length ? S.records.reduce((a, b) => (a.created > b.created ? a : b)).dong : '');
   const rs = recsOf(dong);
   openPanel(`${bld(dong)} NO 목록 (${rs.length}개)`, `<table><thead><tr><th>NO</th><th>쪽</th><th>층</th><th>손상내용</th><th>규모</th><th>사진</th></tr></thead><tbody>${
-    rs.map(r => `<tr class="click${missing(r).length ? ' warn' : ''}" data-id="${r.id}"><td>${pad(r.no)}</td><td>${(r.page || '').slice(1)}</td><td>${esc(r.floor || '')}</td><td>${esc(r.damage)}</td><td>${esc([r.width, r.length, r.area].filter(x => x && x !== '-').join(' / '))}</td><td>${(r.photos || []).length ? '📷' + r.photos.length : ''}${r.photoNo ? ' #' + esc(r.photoNo) : ''}</td></tr>`).join('')
+    rs.map(r => `<tr class="click${missing(r).length ? ' warn' : ''}" data-id="${r.id}"><td>${pad(r.no)}</td><td>${(r.page || '').slice(1)}</td><td>${esc(r.floor || '')}</td><td>${esc(r.damage)}</td><td>${esc([r.width, r.length, r.area && r.area !== '-' ? `${r.area}㎡${r.areaWH ? ` (${r.areaWH})` : ''}` : ''].filter(x => x && x !== '-').join(' / '))}</td><td>${(r.photos || []).length ? '📷' + r.photos.length : '-'}</td></tr>`).join('')
   }</tbody></table>`);
   $('#panelBody').onclick = async e => {
     const tr = e.target.closest('tr[data-id]');
@@ -782,7 +838,9 @@ async function openMenu() {
     ${S.dong ? `<div><button id="mExportDong">${esc(bld(S.dong))}만 내보내기</button><p>사진이 많아 전체 파일이 너무 클 때 동마다 나눠 저장합니다.</p></div>` : ''}
     ${S.trash ? `<div><button id="mUndel">지운 ${esc(bld(S.trash.rec.dong))} ${noLabel(S.trash.rec)} 되살리기</button><p>마지막으로 지운 NO 하나를 사진까지 되살립니다.</p></div>` : ''}
     ${S.ptrash && S.records.some(r => r.id === S.ptrash.recordId) ? `<div><button id="mUnphoto">지운 사진 되살리기</button><p>${(r => `${esc(bld(r.dong))} ${noLabel(r)}`)(S.records.find(r => r.id === S.ptrash.recordId))}에서 마지막으로 지운 사진 한 장.</p></div>` : ''}
-    <div><button id="mImport">기록 파일 불러오기</button><p>내보낸 파일을 다시 넣습니다 (패드 교체·복구용). 같은 기록은 덮어씁니다.</p></div>
+    <label class="opt"><input type="checkbox" id="oWake" ${S.opt.wake ? 'checked' : ''}> [시작]한 동안 화면 켜 두기 (3분 안 만지면 꺼짐)</label>
+    <label class="opt"><input type="checkbox" id="oCam" ${S.opt.cam ? 'checked' : ''}> 새 NO를 만들면 바로 카메라 열기</label>
+    <div><button id="mImport">기록 파일 불러오기</button><p>내보낸 파일을 다시 넣습니다 (패드 교체·복구용). 같은 기록은 더 최근에 고친 쪽만 남깁니다.</p></div>
     <div><button id="mClear" class="danger">이 패드의 기록 모두 지우기</button><p>내보내기를 먼저 하세요. 되돌릴 수 없습니다.</p></div>
     <p>기록 ${S.records.length}개 · ${used} · 버전 ${VERSION}</p>
   </div>`);
@@ -802,6 +860,7 @@ async function openMenu() {
       await DB.clear('records'); await DB.clear('photos'); S.records = []; drawMarks(); closePanel(); toast('기록을 지웠습니다');
     }
   };
+  $('#oWake').onchange = $('#oCam').onchange = async () => { S.opt = { wake: $('#oWake').checked, cam: $('#oCam').checked }; await DB.put('kv', S.opt, 'opt'); wake(); };
   $('#devName').onchange = async e => { S.device = e.target.value.trim(); await DB.put('kv', S.device, 'device'); toast('패드 이름 저장'); };
 }
 
@@ -855,16 +914,30 @@ async function exportData(dong) {
   const file = new File(parts, name, { type: 'application/json' });
   if (handle) {
     const w = await handle.createWritable(); await w.write(file); await w.close();
-    await markExported(); toast('저장했습니다: ' + handle.name, 4000); return;
+    await markExported(); toast('저장했습니다: ' + handle.name, 4000); return true;
   }
   // 아이패드·갤럭시탭: 공유 창 (파일에 저장, 에어드롭, 카톡 등)
-  try {
-    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); await markExported(); toast('내보냈습니다'); return; }
-  } catch (e) { if (e.name === 'AbortError') { toast('취소했습니다'); return; } }
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    const share = () => navigator.share({ files: [file], title: name }).then(() => true, e => e.name === 'AbortError' ? false : Promise.reject(e));
+    let ok;
+    try { ok = await share(); }
+    catch (e) { // 사진을 읽는 동안 시간이 지나 아이폰이 공유 창을 막음 → 한 번 더 누르게
+      ok = await new Promise(res => {
+        $('#writeDlg').classList.add('hidden');
+        openPanel('내보내기', `<p>파일이 준비됐습니다 (${(file.size / 1048576).toFixed(1)}MB).</p><p><button id="shareGo" class="primary">공유 창 열기</button></p>`);
+        $('#panelBody').onclick = ev => { if (ev.target.id === 'shareGo') share().then(res, () => res(false)); };
+        $('#panelClose').addEventListener('click', () => res(false), { once: true });
+      });
+      closePanel();
+    }
+    if (!ok) { toast('취소했습니다'); return false; }
+    await markExported(); toast('내보냈습니다'); return true;
+  }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(file); a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   await markExported(); toast('내보냈습니다: ' + name, 4000);
+  return true;
 }
 
 async function markExported() { S.exported = Date.now(); await DB.put('kv', S.exported, 'exported'); }
@@ -890,9 +963,20 @@ async function importData(file) {
 function bindUI() {
   bindViewer();
   $('#dongBtn').onclick = async () => { await closeEditor(); S.dong ? endDong() : startDong(); };
+  addEventListener('pointerdown', () => { if (S.opt?.wake && S.dong && !wake.busy) { wake.busy = true; wake().finally(() => setTimeout(() => wake.busy = false, 5000)); } }, true);
+  document.addEventListener('visibilitychange', wake);
+  $('#flUp').onclick = () => stepFloor(1);
+  $('#flDn').onclick = () => stepFloor(-1);
+  $('#combos').onclick = e => {
+    const c = S.combos?.[e.target.closest('button')?.dataset.i];
+    if (!c || !S.cur) return;
+    closeList();
+    for (const k of ['detail', 'member', 'damage', 'width']) setField(k, c[k]);
+    nextEmpty('width');
+  };
   $('#pgPrev').onclick = () => S.page && goPage(curPage() - 1);
   $('#pgNext').onclick = () => S.page && goPage(curPage() + 1);
-  $('#pgNo').onclick = async () => { if (!S.page) return; const n = parseInt(normalize('photoNo', await askText('몇 쪽으로 갈까요?')), 10); if (n) goPage(n); };
+  $('#pgNo').onclick = async () => { if (!S.page) return; const n = parseInt(normalize('count', await askText('몇 쪽으로 갈까요?')), 10); if (n) goPage(n); };
   document.querySelectorAll('#top [data-view]').forEach(b => b.onclick = async () => {
     if (b.dataset.view === 'menu') return openMenu();
     await closeEditor();

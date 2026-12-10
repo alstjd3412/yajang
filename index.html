@@ -35,17 +35,19 @@
 <section id="editor" class="sheet hidden">
   <div class="sheet-head">
     <b id="edNo">NO-01</b>
+    <button id="flUp" aria-label="한 층 위">층▲</button><button id="flDn" aria-label="한 층 아래">층▼</button>
     <span class="grow"></span>
     <button id="edCopy">같은 자리 복사</button>
     <button id="edDelete" class="danger">삭제</button>
     <button id="edClose" class="primary">저장 · 닫기</button>
   </div>
+  <div id="combos" class="hidden"></div>
   <div class="rowwrap">
     <table id="edRow">
-      <colgroup><col style="width:9%"><col style="width:9%"><col style="width:8%"><col style="width:16%"><col style="width:7%"><col style="width:7%"><col style="width:7%"><col style="width:6%"><col style="width:6%"><col style="width:12%"><col style="width:7%"><col style="width:6%"></colgroup>
+      <colgroup><col style="width:9%"><col style="width:9%"><col style="width:8%"><col style="width:16%"><col style="width:7%"><col style="width:7%"><col style="width:7%"><col style="width:6%"><col style="width:6%"><col style="width:13%"><col style="width:11%"></colgroup>
       <thead><tr>
         <th>층</th><th>상세위치</th><th>부재</th><th>손상내용</th><th>폭(㎜)</th><th>길이(m)</th>
-        <th>면적(㎡)</th><th>개소</th><th>진행</th><th>원인</th><th>비고</th><th>사진번호</th>
+        <th>면적(㎡)</th><th>개소</th><th>진행</th><th>원인</th><th>비고</th>
       </tr></thead>
       <tbody><tr>
         <td><input data-f="floor" readonly></td>
@@ -59,7 +61,6 @@
         <td><input data-f="progress"></td>
         <td><input data-f="cause"></td>
         <td><input data-f="note"></td>
-        <td><input data-f="photoNo" inputmode="numeric"></td>
       </tr></tbody>
     </table>
   </div>
