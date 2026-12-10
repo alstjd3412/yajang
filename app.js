@@ -1,7 +1,7 @@
 'use strict';
 // 현장야장: 도면을 눌러 NO를 만들고 결함표 한 줄을 입력한다. 모든 데이터는 이 기기(IndexedDB)에만 저장된다.
 
-const VERSION = '1.9.0';
+const VERSION = '1.10.0';
 const $ = s => document.querySelector(s);
 const pad = n => String(n).padStart(2, '0');
 
@@ -179,7 +179,7 @@ function endDong() {
   openPanel(`${S.dong}동 끝내기`, `
     <p>NO ${rs.length}개${rs.length ? ` (NO-01 ~ NO-${pad(rs.at(-1).no)})` : ''}. 끝낸 뒤에도 [동 시작]에 같은 동을 쓰면 이어서 할 수 있습니다.</p>
     <h3>확인할 것</h3>
-    <ul class="warnlist">${bad.length ? bad.map(r => `<li><a href="#" data-id="${r.id}">${noLabel(r)}</a>: ${missing(r).join(', ')} 없음</li>`).join('') : '<li>사진 없는 NO 없음</li>'}</ul>
+    <ul class="warnlist">${bad.length ? bad.map(r => `<li><a href="#" data-id="${r.id}">${noLabel(r)}</a>: ${missing(r).join(', ')} 없음</li>`).join('') : '<li>빈칸 있는 NO 없음</li>'}</ul>
     <p style="margin-top:18px"><button id="endGo" class="primary">${S.dong}동 끝내기</button></p>`);
   $('#panelBody').onclick = async e => {
     const a = e.target.closest('a[data-id]');
@@ -234,9 +234,10 @@ function expandFloors(t) {
     let m;
     if ((m = tok.match(/^(?:기준층)?\(?(\d+)\s*~\s*(\d+)층?\)?$/))) {
       for (let n = Math.max(+m[1], +m[2]); n >= Math.min(+m[1], +m[2]); n--) out.push(`지상${n}층`);
-    } else if (/^\d+층$/.test(tok)) out.push('지상' + tok);
-    else if ((m = tok.match(/^B(\d+)층?$/i))) out.push(`지하${m[1]}층`);
-    else out.push(tok);
+    } else if ((m = tok.match(/^(\d+)(?:F|층)?$/i))) out.push(`지상${m[1]}층`); // PC floor_label과 같은 규칙
+    else if ((m = tok.match(/^B(\d+)(?:F|층)?$/i))) out.push(`지하${m[1]}층`);
+    else if ((m = tok.match(/^PH(\d+)(?:F|층)?$/i))) out.push(`옥탑${m[1]}층`);
+    else out.push({ RF: '지붕층', PHRF: '옥탑지붕' }[tok.toUpperCase()] || tok);
   }
   return [...new Set(out)];
 }
@@ -391,6 +392,8 @@ function onTap(p, mk) {
   if (mk) { openRecFromMark(mk.dataset.ids.split(',')); return; }
   if (S.cur) { closeEditor(); return; } // 편집 중이면 닫기만
   if (!S.dong) { toast('위 [동 시작]을 먼저 누르세요'); return; }
+  const bad = dongRecs().find(x => missing(x).length); // 앞 NO를 다 채워야 새 NO
+  if (bad) { toast(`${noLabel(bad)} 먼저 채우세요: ${missing(bad).join(', ')}`, 4000); showRec(bad); return; }
   newRec(u, v);
 }
 
@@ -437,7 +440,7 @@ async function newRec(u, v, base) {
   const no = Math.max(0, ...S.records.filter(r => r.dong === dong).map(r => r.no)) + 1;
   const r = Object.assign({
     detail: '', member: '', damage: '', width: '', length: '', area: '',
-    count: '', progress: '', cause: '', note: '', photoNo: '', photos: [], floor: '',
+    count: '1', progress: '정지', cause: '', note: '', photoNo: '', photos: [], floor: '',
   }, base || {}, {
     id: uid(), dong, no, page: base?.page || S.page, u, v,
     device: S.device, created: Date.now(), updated: Date.now(),
@@ -445,7 +448,7 @@ async function newRec(u, v, base) {
   S.records.push(r);
   await saveRec(r);
   drawMarks();
-  if (!base) toast(`${dong}동 NO-${pad(no)} · 눌러서 사진·내용 입력`);
+  if (!base) openEditor(r);
   return r;
 }
 
@@ -674,7 +677,7 @@ async function openCopy() {
   const t = await askText(`${noLabel(r)} 같은 자리에 복사 — 층을 쉼표로 (예: 21층,20층) 또는 개수 (예: 3)`);
   if (!t) return;
   const floors = /^\d+$/.test(t.trim()) ? Array(+t.trim()).fill('') : expandFloors(t);
-  const base = { dong: r.dong, page: r.page, photoNo: '' };
+  const base = { dong: r.dong, page: r.page, photoNo: '', copy: true };
   for (const k of ['detail', 'member', 'damage', 'width', 'length', 'area', 'count', 'progress', 'cause', 'note']) base[k] = r[k];
   for (const floor of floors) await newRec(r.u, r.v, { ...base, floor });
   drawMarks(); toast(`${floors.length}개 복사했습니다`);
@@ -689,7 +692,14 @@ function openPanel(title, html) {
 }
 function closePanel() { $('#panel').classList.add('hidden'); }
 
-const missing = r => (!(r.photos || []).length && !r.photoNo ? ['사진'] : []); // 결함표 칸은 직접 쓰므로 사진만 확인
+// 비고만 빼고 다 채워야 한다 (쓸 게 없으면 '-'). 같은 자리 복사본은 사진 없어도 됨 (결함표 M열 '-')
+const missing = r => {
+  const m = [['floor', '층'], ['detail', '상세위치'], ['member', '부재'], ['damage', '손상내용']].filter(([k]) => !r[k]).map(x => x[1]);
+  if (![r.width, r.length, r.area].some(x => x && x !== '-')) m.push('규모');
+  for (const [k, n] of [['count', '개소'], ['progress', '진행'], ['cause', '원인']]) if (!r[k]) m.push(n);
+  if (!r.copy && !(r.photos || []).length && !r.photoNo) m.push('사진');
+  return m;
+};
 
 function openRecList() {
   const dong = S.dong || (S.records.length ? S.records.reduce((a, b) => (a.created > b.created ? a : b)).dong : '');

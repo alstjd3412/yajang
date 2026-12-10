@@ -1,5 +1,5 @@
 // 앱 파일을 한 번 받아 두고, 이후에는 인터넷 없이 캐시에서 연다.
-const CACHE = 'yajang-v18';
+const CACHE = 'yajang-v19';
 const FILES = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable.png', './icons/apple-touch-icon.png',
   './lib/pdf.min.js', './lib/pdf.worker.min.js'];
