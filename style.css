@@ -137,3 +137,5 @@ button:active, .btn:active { filter: brightness(.94); }
   #panelBody th, #panelBody td { padding: 8px 3px; }
   #dd { width: min(280px, calc(100vw - 8px)); }
 }
+
+#panelBody .menu p.warn { color: #b45309; font-weight: 600; }
