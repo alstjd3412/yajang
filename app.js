@@ -1,7 +1,7 @@
 'use strict';
 // 현장야장: 도면을 눌러 NO를 만들고 결함표 한 줄을 입력한다. 모든 데이터는 이 기기(IndexedDB)에만 저장된다.
 
-const VERSION = '1.16.0';
+const VERSION = '1.17.0';
 const $ = s => document.querySelector(s);
 const pad = n => String(n).padStart(2, '0');
 
@@ -99,9 +99,10 @@ const toast = (msg, ms = 2200) => {
   clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.add('hidden'), ms);
 };
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
-const recsOf = dong => S.records.filter(r => r.dong === dong).sort((a, b) => a.no - b.no);
+const live = () => S.records.filter(r => !r.deleted); // 지운 NO는 deleted 표시로 남아 있음 (PC 합치기에서 옛 파일의 같은 NO가 되살아나지 않게)
+const recsOf = dong => S.records.filter(r => r.dong === dong && !r.deleted).sort((a, b) => a.no - b.no);
 const dongRecs = () => recsOf(S.dong);
-const saveState = () => DB.put('kv', { dong: S.dong, page: S.page, cur: S.cur?.id || null }, 'state');
+const saveState = () => DB.put('kv', { dong: S.dong, page: S.page, cur: S.cur?.id || null, mode: S.mode }, 'state');
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const bld = d => /^\d+$/.test(d) ? d + '동' : d; // '101' → 101동, '본관'·'A동'·'전체'는 그대로
 const shown = (r, f) => f === 'area' && r.areaWH && r.area ? `${r.area} (${r.areaWH})` : (r[f] ?? ''); // 칸에 보이는 글자
@@ -114,23 +115,34 @@ async function init() {
     if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
-  if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+  if (navigator.storage?.persist) S.persisted = await navigator.storage.persist().catch(() => null); // false = 기기가 저장소를 비울 수 있음 (메뉴에 경고)
   S.pack = await DB.get('kv', 'pack') || null;
   S.records = await DB.all('records');
+  S.equip = await DB.get('kv', 'equip') || [];   // TP·SD 점 {id, kind, dong, page, u, v, labels, vals, note, updated, deleted?}
+  S.prev = await DB.get('kv', 'prev') || [];     // 지난 조사 기록 (불러온 것, 사진 없음) + check
+  S.plan = await DB.get('kv', 'floors') || {};   // 동마다 조사할 층 {동: [층]}
+  S.done = await DB.get('kv', 'done') || {};     // 동마다 끝낸 층
+  const oldTrash = await DB.get('kv', 'trash'); // 1.16까지: 마지막 지운 NO 하나를 따로 보관 → 지운 표시 기록으로 옮김
+  if (oldTrash?.rec) {
+    for (const p of oldTrash.photos || []) await DB.put('photos', p);
+    if (!S.records.some(r => r.id === oldTrash.rec.id)) { oldTrash.rec.deleted = Date.now(); await DB.put('records', oldTrash.rec); S.records.push(oldTrash.rec); }
+    await DB.del('kv', 'trash');
+  }
   S.custom = await DB.get('kv', 'custom') || {}; // 사용자가 목록에 추가한 항목 {칸: [값]}
   S.device = await DB.get('kv', 'device') || '';
   S.exported = await DB.get('kv', 'exported') || 0;
-  S.trash = await DB.get('kv', 'trash') || null;
-  S.ptrash = await DB.get('kv', 'ptrash') || null;
+  const pt = await DB.get('kv', 'ptrash');
+  S.ptrash = !pt ? [] : Array.isArray(pt) ? pt : [pt]; // 지운 사진 최근 10장
   S.opt = { wake: true, cam: false, wheel: false, ...(await DB.get('kv', 'opt') || {}) }; // 화면 켜 두기 · 새 NO에서 바로 카메라
   const st = await DB.get('kv', 'state') || {};
   bindUI();
   S.dong = st.dong || null;
-  updateTop();
+  S.mode = st.mode || 'NO';
+  updateTop(); updateBadge();
   wake();
   if (!S.pack?.pdf) { showEmpty(true); if (!S.device) openMenu(); return; }
   await goPage(st.page ? +st.page.slice(1) : 1);
-  const open = st.cur && S.records.find(r => r.id === st.cur); // 카메라 쓰는 동안 아이폰이 앱을 닫았다 열어도 입력창 그대로
+  const open = st.cur && S.records.find(r => r.id === st.cur && !r.deleted); // 카메라 쓰는 동안 아이폰이 앱을 닫았다 열어도 입력창 그대로
   if (open) { await showRec(open); toast(`${noLabel(open)} 입력 중이던 것을 다시 열었습니다. 사진이 없으면 다시 찍으세요`, 5000); }
   if (!S.device) openMenu();
 }
@@ -154,6 +166,13 @@ function updateTop() {
   const b = $('#dongBtn');
   b.textContent = S.dong ? `${bld(S.dong)} · 끝내기` : '시작';
   b.classList.toggle('on', !!S.dong);
+  if (!S.dong) S.mode = 'NO';
+  const m = $('#modeBtn');
+  m.classList.toggle('hidden', !S.dong);
+  m.textContent = { NO: '찍기: NO', TP: '찍기: TP', SD: '찍기: SD' }[S.mode];
+  m.classList.toggle('eqmode', S.mode !== 'NO');
+  $('#hint').textContent = S.mode === 'TP' ? 'TP: 건물 네 모서리를 누르세요 (4개 되면 TP-01~08)' : S.mode === 'SD' ? 'SD: 레벨 놓은 자리를 누르세요 (점마다 SD 2개)'
+    : '[시작] 뒤 도면을 누르면 NO · 두 손가락으로 확대';
   wake();
 }
 
@@ -216,11 +235,16 @@ function endDong() {
     <h3>확인할 것</h3>
     <ul class="warnlist">${bad.length ? bad.map(r => `<li><a href="#" data-id="${r.id}">${noLabel(r)}</a>: ${missing(r).join(', ')} 없음</li>`).join('') : '<li>빈칸 있는 NO 없음</li>'}</ul>
     ${(np => np.length ? `<p>사진 없는 NO ${np.length}개 (결함표 사진번호 '-'): ${np.map(r => `<a href="#" data-id="${r.id}">${noLabel(r)}</a>`).join(', ')}</p>` : '')(rs.filter(r => !r.copy && !(r.photos || []).length))}
+    ${(fl => fl.length ? `<p>안 끝낸 층 ${fl.length}개: ${fl.map(f => esc(shortName(f))).join(', ')} (목록에서 층을 눌러 끝냄 표시)</p>` : '')(floorsOf(S.dong).filter(f => !(S.done[S.dong] || []).includes(f)))}
+    ${equipCheck(S.dong)}
+    ${(ps => ps.length ? `<p>확인 안 한 지난 조사 ${ps.length}개: ${ps.map(x => `<a href="#" data-prev="${x.id}">지난 NO-${pad(x.no)}</a>`).join(', ')}</p>` : '')(S.prev.filter(x => x.dong === S.dong && !x.check))}
     <p style="margin-top:18px"><button id="endExport" class="primary">내보내고 끝내기</button> <button id="endGo">그냥 끝내기</button></p>
     <p>내보내기: 공유 창에서 카카오톡 '나와의 채팅'·파일(iCloud Drive) 등을 고르면 PC에서 받습니다.</p>`);
   $('#panelBody').onclick = async e => {
     const a = e.target.closest('a[data-id]');
     if (a) { e.preventDefault(); closePanel(); await showRec(S.records.find(x => x.id === a.dataset.id)); return; }
+    const pv = e.target.closest('a[data-prev]');
+    if (pv) { e.preventDefault(); closePanel(); const x = S.prev.find(y => y.id === pv.dataset.prev); if (x.page !== S.page) await goPage(+x.page.slice(1)); centerOn(x.u, x.v); openPrev(x.id); return; }
     if (e.target.id === 'endExport' && !(await exportData(S.dong))) return; // 취소하면 안 끝냄
     if (e.target.id === 'endGo' || e.target.id === 'endExport') { const d = S.dong; S.dong = null; saveState(); updateTop(); drawMarks(); closePanel(); toast(`${bld(d)}을 끝냈습니다${sinceExport() ? ` · 내보낸 뒤 바뀐 NO ${sinceExport()}개 — 메뉴에서 내보내세요` : ''}`, 5000); }
   };
@@ -457,6 +481,8 @@ function bindViewer() {
 async function moveMark(mk, bx, by) {
   const u = Math.round(Math.min(1, Math.max(0, bx / S.img.w)) * 10000) / 10;
   const v = Math.round(Math.min(1, Math.max(0, by / S.img.h)) * 10000) / 10;
+  if (mk.dataset.prev) { drawMarks(); return; } // 지난 조사 점은 안 옮김
+  if (mk.dataset.eq) { const e = S.equip.find(x => x.id === mk.dataset.eq); Object.assign(e, { u, v }); await saveEquip(e); drawMarks(); toast('위치를 옮겼습니다'); return; }
   for (const id of mk.dataset.ids.split(',')) {
     const r = S.records.find(x => x.id === id);
     if (r) { r.u = u; r.v = v; await saveRec(r); }
@@ -468,9 +494,12 @@ function onTap(p, mk) {
   const u = Math.round((p.x - S.view.x) / S.view.s / S.img.w * 10000) / 10;
   const v = Math.round((p.y - S.view.y) / S.view.s / S.img.h * 10000) / 10;
   if (u < 0 || v < 0 || u > 1000 || v > 1000) return;
+  if (mk?.dataset.eq) { closeEditor(); openEquip(mk.dataset.eq); return; }
+  if (mk?.dataset.prev) { closeEditor(); openPrev(mk.dataset.prev); return; }
   if (mk) { openRecFromMark(mk.dataset.ids.split(',')); return; }
   if (S.cur) { closeEditor(); return; } // 편집 중이면 닫기만
   if (!S.dong) { toast('위 [시작]을 먼저 누르세요'); return; }
+  if (S.mode !== 'NO') { addEquip(S.mode, u, v); return; }
   const bad = dongRecs().find(x => missing(x).length); // 앞 NO를 다 채워야 새 NO
   if (bad) { toast(`${noLabel(bad)} 먼저 채우세요: ${missing(bad).join(', ')}`, 4000); showRec(bad); return; }
   if (S.opt.cam) $('#camIn').click(); // shortcut: 사진은 고른 뒤 S.cur(곧 만들어질 NO)에 들어감
@@ -484,7 +513,7 @@ function drawMarks() {
   if (!S.page) return;
   const groups = new Map();
   for (const r of S.records) {
-    if (r.page !== S.page) continue;
+    if (r.page !== S.page || r.deleted) continue;
     const k = r.dong + '|' + r.u.toFixed(0) + ',' + r.v.toFixed(0);
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(r);
@@ -502,12 +531,23 @@ function drawMarks() {
     el.innerHTML = `<div class="dot"></div><div class="lb">${lb}</div>`;
     box.appendChild(el);
   }
+  const put = (cls, u, v, data, lb) => {
+    const el = document.createElement('div');
+    el.className = 'mk ' + cls; el.style.left = u / 1000 * S.img.w + 'px'; el.style.top = v / 1000 * S.img.h + 'px';
+    el.style.transform = 'scale(var(--inv))'; el.style.transformOrigin = '0 0';
+    Object.assign(el.dataset, data); el.innerHTML = `<div class="dot"></div><div class="lb">${lb}</div>`;
+    box.appendChild(el);
+  };
+  for (const x of S.prev) if (x.page === S.page) // 지난 조사: 회색, 확인하면 ✓
+    put('prev' + (x.check ? ' chk' : '') + (x.dong === S.dong ? '' : ' other'), x.u, x.v, { prev: x.id }, `${x.check ? '✓ ' : ''}지난 NO-${pad(x.no)}${x.floor ? `(${esc(shortName(x.floor))})` : ''}`);
+  for (const e of S.equip) if (!e.deleted && e.page === S.page)
+    put('eq ' + e.kind.toLowerCase() + (e.dong === S.dong ? '' : ' other'), e.u, e.v, { eq: e.id }, (e.dong === S.dong ? '' : esc(bld(e.dong)) + ' ') + (e.labels?.length ? e.labels.join('·') : `${e.kind} 점`));
 }
 
 // ───────── 기록 ─────────
 function saveRec(r) {
   r.updated = Date.now();
-  return DB.put('records', r).catch(e => toast('저장 실패: ' + e.message, 5000));
+  return DB.put('records', r).then(updateBadge, e => toast('저장 실패: ' + e.message, 5000));
 }
 
 
@@ -526,7 +566,7 @@ function stepFloor(d) {
 function recentCombos() {
   const seen = new Set(), out = [];
   for (const r of [...S.records].sort((a, b) => b.updated - a.updated)) {
-    if (r === S.cur || !r.detail || !r.member || !r.damage) continue;
+    if (r === S.cur || r.deleted || !r.detail || !r.member || !r.damage) continue;
     const c = { detail: r.detail, member: r.member, damage: r.damage, width: r.width || '' }, k = JSON.stringify(c);
     if (!seen.has(k)) { seen.add(k); out.push(c); }
     if (out.length >= 4) break;
@@ -541,7 +581,7 @@ function renderCombos() {
 
 async function newRec(u, v, base) {
   const dong = base?.dong || S.dong;
-  const no = Math.max(0, ...S.records.filter(r => r.dong === dong).map(r => r.no)) + 1;
+  const no = Math.max(0, ...recsOf(dong).map(r => r.no)) + 1;
   // 새 NO는 이 동 마지막 NO의 부재·손상·원인·진행·비고를 이어받음 (층·상세위치는 같은 쪽일 때만 — 다른 층 도면이면 틀린 층이 그대로 통과되므로).
   // 개소는 늘 1, 규모·사진은 결함마다 달라 비워 둠. 자동으로 채운 원인·비고는 자동 표시도 넘겨 손상을 바꾸면 다시 자동으로 바뀜
   const prev = base ? null : recsOf(dong).at(-1);
@@ -551,7 +591,7 @@ async function newRec(u, v, base) {
     detail: '', member: '', damage: '', width: '', length: '', area: '',
     count: '1', progress: '정지', cause: '', note: '', photos: [], floor: '',
   }, keep, base || {}, {
-    id: uid(), dong, no, page: base?.page || S.page, u, v,
+    id: uid(), dong, no, page: base?.page || S.page, u, v, pdf: S.pack?.pdf,
     device: S.device, created: Date.now(), updated: Date.now(),
   });
   S.records.push(r);
@@ -561,21 +601,16 @@ async function newRec(u, v, base) {
   return r;
 }
 
+// 지운 NO는 지운 표시만 남김 (사진도 둠 → 메뉴에서 몇 개든 되살리기). 내보내면 PC가 이 표시를 보고 뺀다
 async function deleteRec(r) {
-  const photos = [];
-  for (const pid of r.photos || []) { const p = await DB.get('photos', pid); if (p) photos.push(p); await DB.del('photos', pid); }
-  S.trash = { rec: r, photos }; await DB.put('kv', S.trash, 'trash'); // 마지막 하나만 (메뉴 → 되살리기)
-  await DB.del('records', r.id);
-  S.records = S.records.filter(x => x !== r);
+  r.deleted = Date.now(); await saveRec(r);
   for (const x of recsOf(r.dong).filter(x => x.no > r.no)) { x.no--; await saveRec(x); } // 뒤 번호 당김 (결함표 번호가 빈틈없이)
 }
 
-async function undelete() {
-  const { rec, photos } = S.trash;
+async function undelete(rec) {
+  rec.no = Math.min(rec.no, recsOf(rec.dong).length + 1); // 그 뒤에 다른 NO를 지웠으면 빈 번호가 안 생기게
   for (const x of recsOf(rec.dong).filter(x => x.no >= rec.no).reverse()) { x.no++; await saveRec(x); } // 원래 번호 자리로 (뒤 번호 한 칸씩 밂)
-  for (const p of photos) await DB.put('photos', p);
-  S.records.push(rec); await saveRec(rec);
-  S.trash = null; await DB.del('kv', 'trash');
+  delete rec.deleted; await saveRec(rec);
   drawMarks(); toast(`${bld(rec.dong)} ${noLabel(rec)} 되살렸습니다`);
 }
 
@@ -718,7 +753,7 @@ function showList(f, html, kind) {
 // 숫자 바퀴: 0~9가 끝없이 돌아가는 자리 2개(면적은 가로·세로 4개). 지금 값, 없으면 지난 NO 값에서 시작
 const WHEEL = ['width', 'length', 'area'], WH = 44, REP = 21; // 칸 높이, 0~9 반복 횟수
 function lastVal(k) {
-  const r = S.cur, prev = S.records.filter(x => x !== r && x.dong === r.dong && x[k]).sort((a, b) => (b.updated || 0) - (a.updated || 0))[0];
+  const r = S.cur, prev = S.records.filter(x => x !== r && !x.deleted && x.dong === r.dong && x[k]).sort((a, b) => (b.updated || 0) - (a.updated || 0))[0];
   return prev ? prev[k] : '';
 }
 function digits(t) { // '0.25' → [0, 3], 'abc' → [0, 0]
@@ -861,11 +896,13 @@ async function addPhoto(file) {
 
 const thumbUrls = [];
 async function renderThumbs() {
+  const my = renderThumbs.n = (renderThumbs.n || 0) + 1; // NO를 빨리 바꿔 누르면 앞 호출의 사진이 섞여 붙던 것
   thumbUrls.splice(0).forEach(u => URL.revokeObjectURL(u));
   const box = $('#thumbs');
   box.innerHTML = '';
   for (const pid of S.cur?.photos || []) {
     const p = await DB.get('photos', pid);
+    if (my !== renderThumbs.n) return;
     if (!p) continue;
     const u = URL.createObjectURL(p.blob); thumbUrls.push(u);
     const d = document.createElement('div');
@@ -891,7 +928,7 @@ async function openCopy() {
 function openPanel(title, html) {
   $('#panelTitle').textContent = title;
   $('#panelBody').innerHTML = html;
-  $('#panelBody').onclick = null;
+  $('#panelBody').onclick = $('#panelBody').onchange = null;
   $('#panel').classList.remove('hidden');
 }
 function closePanel() { $('#panel').classList.add('hidden'); }
@@ -904,13 +941,49 @@ const missing = r => {
   return m;
 };
 
+// 층 순서: 옥탑 → 지붕 → 지상 높은 층 → 지하
+const floorKey = l => { let m;
+  if (l === '옥탑지붕') return 2000; if ((m = l.match(/^옥탑(\d+)층$/))) return 1000 + +m[1]; if (l === '지붕층') return 999;
+  if ((m = l.match(/^지상(\d+)층$/))) return +m[1]; if ((m = l.match(/^지하(\d+)층$/))) return -m[1]; return -999; };
+// 이 동의 층: [조사할 층 정하기]로 넣은 층 + NO에 쓴 층 + 끝냄 표시한 층
+const floorsOf = dong => [...new Set([...(S.plan[dong] || []), ...recsOf(dong).map(r => r.floor).filter(Boolean), ...(S.done[dong] || [])])].sort((a, b) => floorKey(b) - floorKey(a));
+const dmgs = r => (r.damage || '').split(/\s*,\s*/).filter(Boolean);
+
 function openRecList() {
-  const dong = S.dong || (S.records.length ? S.records.reduce((a, b) => (a.created > b.created ? a : b)).dong : '');
-  const rs = recsOf(dong);
-  openPanel(`${bld(dong)} NO 목록 (${rs.length}개)`, `<table><thead><tr><th>NO</th><th>쪽</th><th>층</th><th>손상내용</th><th>규모</th><th>사진</th></tr></thead><tbody>${
+  const dong = S.dong || (live().length ? live().reduce((a, b) => (a.created > b.created ? a : b)).dong : '');
+  const all = recsOf(dong), f = S.lf || (S.lf = {}), done = S.done[dong] || [];
+  const rs = all.filter(r => (!f.floor || r.floor === f.floor) && (!f.dmg || dmgs(r).includes(f.dmg))
+    && (!f.bad || missing(r).length) && (!f.nophoto || (!r.copy && !(r.photos || []).length)));
+  const opt = (list, v) => list.map(x => `<option${x === v ? ' selected' : ''}>${esc(x)}</option>`).join('');
+  const fls = floorsOf(dong);
+  openPanel(`${bld(dong)} NO 목록 (${rs.length}${rs.length !== all.length ? ` / ${all.length}` : ''}개)`, `
+    <h3 style="margin-top:0">층 끝냄 표시 <small>(누르면 ✓ · 끝낼 때 안 끝낸 층을 알려 줌)</small></h3>
+    <div class="floors">${fls.map(x => `<button data-fl="${esc(x)}" class="${done.includes(x) ? 'on' : ''}">${done.includes(x) ? '✓ ' : ''}${esc(shortName(x))}</button>`).join('')}<button id="flPlan">＋ 조사할 층 정하기</button></div>
+    <div class="lfilter">
+      <select id="lfFloor"><option value="">층 전체</option>${opt([...new Set(all.map(r => r.floor).filter(Boolean))].sort((a, b) => floorKey(b) - floorKey(a)), f.floor)}</select>
+      <select id="lfDmg"><option value="">손상 전체</option>${opt([...new Set(all.flatMap(dmgs))], f.dmg)}</select>
+      <label><input type="checkbox" id="lfBad" ${f.bad ? 'checked' : ''}> 빈칸 있는 것만</label>
+      <label><input type="checkbox" id="lfNoPhoto" ${f.nophoto ? 'checked' : ''}> 사진 없는 것만</label>
+    </div>
+    <table><thead><tr><th>NO</th><th>쪽</th><th>층</th><th>손상내용</th><th>규모</th><th>사진</th></tr></thead><tbody>${
     rs.map(r => `<tr class="click${missing(r).length ? ' warn' : ''}" data-id="${r.id}"><td>${pad(r.no)}</td><td>${(r.page || '').slice(1)}</td><td>${esc(r.floor || '')}</td><td>${esc(r.damage)}</td><td>${esc([r.width, r.length, r.area && r.area !== '-' ? `${r.area}㎡${r.areaWH ? ` (${r.areaWH})` : ''}` : ''].filter(x => x && x !== '-').join(' / '))}</td><td>${(r.photos || []).length ? '📷' + r.photos.length : '-'}</td></tr>`).join('')
-  }</tbody></table>`);
+    }</tbody></table>${rs.length ? '' : '<p style="margin-top:10px">조건에 맞는 NO가 없습니다.</p>'}`);
+  $('#panelBody').onchange = () => {
+    S.lf = { floor: $('#lfFloor').value, dmg: $('#lfDmg').value, bad: $('#lfBad').checked, nophoto: $('#lfNoPhoto').checked };
+    openRecList();
+  };
   $('#panelBody').onclick = async e => {
+    const fb = e.target.closest('button[data-fl]');
+    if (fb) {
+      const x = fb.dataset.fl, d = S.done[dong] || [];
+      S.done[dong] = d.includes(x) ? d.filter(y => y !== x) : [...d, x];
+      await DB.put('kv', S.done, 'done'); openRecList(); return;
+    }
+    if (e.target.id === 'flPlan') {
+      const t = await askText('조사할 층 (예: B1,1~25,RF) — 비우면 그대로', (S.plan[dong] || []).map(shortName).join(','));
+      if (t) { S.plan[dong] = expandFloors(t); await DB.put('kv', S.plan, 'floors'); }
+      openRecList(); return;
+    }
     const tr = e.target.closest('tr[data-id]');
     if (!tr) return;
     closePanel();
@@ -918,17 +991,121 @@ function openRecList() {
   };
 }
 
+// ───────── TP·SD 점 (기울기·부동침하) ─────────
+// 번호 규칙은 장비조사위치도.exe tpsd.py와 같음: TP는 네 모서리(왼아래 01·02, 오른아래 03·04, 오른위 05·06, 왼위 07·08), SD는 왼쪽 점부터 점마다 2개
+const TP_LABELS = { LB: ['TP-01', 'TP-02'], RB: ['TP-03', 'TP-04'], RT: ['TP-05', 'TP-06'], LT: ['TP-07', 'TP-08'] };
+function relabel(dong, kind) {
+  const ps = S.equip.filter(e => !e.deleted && e.dong === dong && e.kind === kind);
+  const set = (e, l) => { if ((e.labels || []).join() !== l.join()) { e.labels = l; e.updated = Date.now(); } };
+  if (kind === 'TP') {
+    const cu = ps.reduce((a, e) => a + e.u, 0) / ps.length, cv = ps.reduce((a, e) => a + e.v, 0) / ps.length;
+    const keys = ps.map(e => (e.u < cu ? 'L' : 'R') + (e.v > cv ? 'B' : 'T')); // v는 위에서부터라 큰 쪽이 아래
+    const ok = ps.length === 4 && new Set(keys).size === 4;
+    ps.forEach((e, i) => set(e, ok ? TP_LABELS[keys[i]] : []));
+  } else ps.sort((a, b) => a.u - b.u || b.v - a.v).forEach((e, i) => set(e, [`SD-${pad(2 * i + 1)}`, `SD-${pad(2 * i + 2)}`]));
+}
+async function saveEquip(e) {
+  e.updated = Date.now();
+  relabel(e.dong, e.kind);
+  await DB.put('kv', S.equip, 'equip').catch(err => toast('저장 실패: ' + err.message, 5000));
+  updateBadge();
+}
+async function addEquip(kind, u, v) {
+  const n = S.equip.filter(e => !e.deleted && e.dong === S.dong && e.kind === kind).length;
+  if (kind === 'TP' && n >= 4) { toast('TP는 모서리 4개까지입니다. 점을 꾹 눌러 옮기거나, 눌러서 지우세요', 4000); return; }
+  const e = { id: uid(), kind, dong: S.dong, page: S.page, u, v, labels: [], vals: {}, note: '', device: S.device, created: Date.now() };
+  S.equip.push(e); await saveEquip(e); drawMarks();
+  if (kind === 'TP' && n === 3 && !e.labels.length) toast('네 점이 서로 다른 모서리가 아닙니다. 점을 꾹 눌러 옮기세요', 4000);
+  else toast(e.labels.length ? `${e.labels.join('·')} — 점을 누르면 측정값 입력` : `TP 점 ${n + 1}/4`, 2500);
+}
+function equipCheck(dong) {
+  const ps = S.equip.filter(e => !e.deleted && e.dong === dong);
+  if (!ps.length) return '';
+  const tp = ps.filter(e => e.kind === 'TP').length, sd = ps.filter(e => e.kind === 'SD').length;
+  const empty = ps.flatMap(e => (e.labels || []).filter(l => !e.vals?.[l])).length;
+  return `<p>TP 점 ${tp}개${tp && tp !== 4 ? ' (4개 필요)' : ''} · SD 점 ${sd}개${empty ? ` · 측정값 빈 것 ${empty}개` : ''}</p>`;
+}
+function openEquip(id) {
+  const e = S.equip.find(x => x.id === id);
+  openPanel(`${bld(e.dong)} ${e.kind === 'TP' ? '기울기 TP' : '부동침하 SD'} ${e.labels?.length ? e.labels.join('·') : '점'}`, `<div class="menu">
+    ${e.labels?.length ? e.labels.map(l => `<label>${l} 측정값 <input data-l="${l}" value="${esc(e.vals?.[l] ?? '')}" inputmode="decimal" class="field"></label>`).join('')
+      : '<p>TP는 모서리 4개를 다 찍어야 번호(TP-01~08)가 붙습니다. 측정값은 번호가 붙은 뒤 넣으세요.</p>'}
+    <label>비고 <input data-l="" value="${esc(e.note || '')}" class="field"></label>
+    <div><button id="eqDel" class="danger">이 점 지우기</button><p>점은 꾹 눌러 끌면 옮겨집니다. 화살 방향은 장비조사위치도.exe [TP·SD] 창에서 정합니다.</p></div></div>`);
+  $('#panelBody').onchange = async ev => {
+    const i = ev.target.closest('input[data-l]'); if (!i) return;
+    if (i.dataset.l) e.vals = { ...(e.vals || {}), [i.dataset.l]: normalize('count', i.value) }; else e.note = i.value.trim();
+    await saveEquip(e);
+  };
+  $('#panelBody').onclick = async ev => {
+    if (ev.target.id !== 'eqDel' || !confirm('이 점을 지울까요?')) return;
+    e.deleted = Date.now(); await saveEquip(e); closePanel(); drawMarks(); toast('지웠습니다');
+  };
+}
+
+// ───────── 지난 조사 (작년 등 앱 기록 파일을 불러와 현장에서 확인) ─────────
+async function importPrev(file) {
+  try {
+    if (file.size > 150 * 1048576 && !confirm(`파일이 큽니다 (${(file.size / 1048576).toFixed(0)}MB). 이 기기에서 멈출 수 있습니다. 계속할까요?`)) return;
+    const d = JSON.parse(await file.text());
+    if (d.type !== 'yajang-data') throw new Error('기록 파일이 아닙니다');
+    if (S.prev.length && !confirm(`지난 조사 ${S.prev.length}개(확인한 것 포함)를 지우고 새로 넣을까요?`)) return;
+    S.prev = d.records.filter(r => !r.deleted).map(({ photos, _autoCause, _autoNote, ...r }) => ({ ...r, id: 'prev-' + r.id, check: '' }));
+    await DB.put('kv', S.prev, 'prev');
+    closePanel(); drawMarks();
+    toast(`지난 조사 ${S.prev.length}개를 넣었습니다 (${[...new Set(S.prev.map(x => bld(x.dong)))].join(', ')}). 회색 점을 눌러 확인하세요`, 6000);
+  } catch (e) { toast('불러오기 실패: ' + e.message, 6000); }
+}
+function openPrev(id) {
+  const x = S.prev.find(y => y.id === id);
+  const cells = [['층', x.floor], ['상세위치', x.detail], ['부재', x.member], ['손상내용', x.damage],
+    ['규모', [x.width, x.length, x.area && x.area !== '-' ? x.area + '㎡' : ''].filter(v => v && v !== '-').join(' / ')], ['개소', x.count], ['원인', x.cause], ['비고', x.note]];
+  openPanel(`지난 조사 ${bld(x.dong)} NO-${pad(x.no)}`, `<table><tbody>${cells.map(([k, v]) => `<tr><th>${k}</th><td>${esc(v || '-')}</td></tr>`).join('')}</tbody></table>
+    ${x.check ? `<p style="margin-top:12px">확인함: <b>${esc(x.check)}</b></p>` : ''}
+    <h3>현장에서 확인</h3>
+    <p class="prevbtns"><button data-c="그대로" class="primary">그대로 있음 → 이번 NO</button><button data-c="진행">커짐(진행) → 이번 NO</button><button data-c="보수됨">보수됨</button><button data-c="못 찾음">못 찾음</button>${x.check ? '<button data-c="">확인 취소</button>' : ''}</p>
+    <p>"이번 NO"를 누르면 지난 내용을 채운 새 NO가 같은 자리에 생깁니다. 규모·사진은 다시 확인하세요.</p>`);
+  $('#panelBody').onclick = async e => {
+    const c = e.target.closest('button[data-c]')?.dataset.c;
+    if (c === undefined) return;
+    if (c === '그대로' || c === '진행') {
+      if (S.dong !== x.dong) { toast(`위 [시작]에 ${bld(x.dong)}을 먼저 쓰세요`, 4000); return; }
+      if (x.newId && S.records.some(r => r.id === x.newId && !r.deleted)) { toast('이미 이번 NO로 옮겼습니다'); return; }
+      const bad = dongRecs().find(r => missing(r).length);
+      if (bad) { closePanel(); toast(`${noLabel(bad)} 먼저 채우세요: ${missing(bad).join(', ')}`, 4000); showRec(bad); return; }
+      const base = { page: x.page, prevNo: x.no, progress: c === '진행' ? '진행' : '정지' };
+      for (const k of ['floor', 'detail', 'member', 'damage', 'width', 'length', 'area', 'areaWH', 'count', 'cause', 'note']) if (x[k] !== undefined) base[k] = x[k];
+      const r = await newRec(x.u, x.v, base);
+      x.newId = r.id; x.check = c; await DB.put('kv', S.prev, 'prev');
+      closePanel(); openEditor(r); return;
+    }
+    x.check = c; delete x.newId; await DB.put('kv', S.prev, 'prev');
+    closePanel(); drawMarks(); toast(c ? `지난 NO-${pad(x.no)}: ${c}` : '확인을 취소했습니다');
+  };
+}
+
+// 내보내지 않은 기록 수를 [메뉴] 버튼에. 20개마다 한 번 알림
+function updateBadge() {
+  const n = sinceExport(), b = $('#menuBtn');
+  b.textContent = n ? `메뉴 · 미백업 ${n}` : '메뉴';
+  b.classList.toggle('nag', n >= 20);
+  if (n < 20) S.nagAt = 0;
+  else if (n >= (S.nagAt || 0) + 20) { S.nagAt = n; toast(`내보내지 않은 기록이 ${n}개입니다. 메뉴 → 기록 내보내기로 백업하세요`, 5000); }
+}
+
 async function openMenu() {
   let used = '';
   try { const e = await navigator.storage.estimate(); used = `${(e.usage / 1048576).toFixed(1)}MB 사용 / 약 ${(e.quota / 1048576 / 1024).toFixed(1)}GB 가능`; } catch { }
   openPanel('메뉴', `<div class="menu">
-    <label>패드 이름 (조사자) <input id="devName" value="${S.device}" placeholder="예: 홍길동" class="field"></label>
+    <label>패드 이름 (조사자) <input id="devName" value="${esc(S.device)}" placeholder="예: 홍길동" class="field"></label>
     <div><button id="mPack" class="primary">도면 불러오기</button><p><b>건축도면 PDF</b>를 고릅니다. 지금 기록은 지워지지 않습니다.</p></div>
+    ${S.persisted === false ? '<p class="warn">⚠ 이 기기가 저장 공간이 모자라면 기록을 지울 수 있다고 합니다. 자주 내보내세요.</p>' : ''}
     ${standalone() ? '' : `<p class="warn">⚠ 홈 화면에 추가하지 않고 브라우저로 쓰는 중입니다. 아이폰은 7일 동안 안 열면 사진·기록이 지워질 수 있습니다. 공유 버튼 → 홈 화면에 추가 후 그 아이콘으로 여세요.</p>`}
     <div><button id="mExport" class="primary">기록 내보내기 (전체)</button><p>사진 포함 전체 기록을 파일 하나로 저장합니다. ${sinceExport() ? `<b>내보낸 뒤 바뀐 NO ${sinceExport()}개</b>` : '바뀐 것 없음'}.</p></div>
     ${S.dong ? `<div><button id="mExportDong">${esc(bld(S.dong))}만 내보내기</button><p>사진이 많아 전체 파일이 너무 클 때 동마다 나눠 저장합니다.</p></div>` : ''}
-    ${S.trash ? `<div><button id="mUndel">지운 ${esc(bld(S.trash.rec.dong))} ${noLabel(S.trash.rec)} 되살리기</button><p>마지막으로 지운 NO 하나를 사진까지 되살립니다.</p></div>` : ''}
-    ${S.ptrash && S.records.some(r => r.id === S.ptrash.recordId) ? `<div><button id="mUnphoto">지운 사진 되살리기</button><p>${(r => `${esc(bld(r.dong))} ${noLabel(r)}`)(S.records.find(r => r.id === S.ptrash.recordId))}에서 마지막으로 지운 사진 한 장.</p></div>` : ''}
+    ${(ds => ds.length ? `<div>${ds.map(r => `<button data-undel="${r.id}" style="margin:0 6px 6px 0">${esc(bld(r.dong))} ${noLabel(r)} 되살리기</button>`).join('')}<p>최근 지운 NO (사진까지). 원래 번호 자리로 돌아가고 뒤 번호는 밀립니다.</p></div>` : '')(S.records.filter(r => r.deleted).sort((a, b) => b.deleted - a.deleted).slice(0, 5))}
+    ${(pt => pt ? `<div><button id="mUnphoto">지운 사진 되살리기</button><p>${(r => `${esc(bld(r.dong))} ${noLabel(r)}`)(S.records.find(r => r.id === pt.recordId))}에서 지운 사진 (남은 것 ${S.ptrash.length}장).</p></div>` : '')(S.ptrash.find(x => S.records.some(r => r.id === x.recordId && !r.deleted)))}
+    <div><button id="mPrev">지난 조사 기록 불러오기</button><p>지난번 내보낸 기록 파일을 넣으면 도면에 회색 점으로 나옵니다. 눌러서 그대로·진행·보수됨을 확인합니다.${S.prev.length ? ` 지금 ${S.prev.length}개 (확인 ${S.prev.filter(x => x.check).length}개).` : ''}</p>${S.prev.length ? '<button id="mPrevClr" style="margin-top:6px">지난 조사 빼기</button>' : ''}</div>
     <label class="opt"><input type="checkbox" id="oWake" ${S.opt.wake ? 'checked' : ''}> [시작]한 동안 화면 켜 두기 (3분 안 만지면 꺼짐)</label>
     <label class="opt"><input type="checkbox" id="oCam" ${S.opt.cam ? 'checked' : ''}> 새 NO를 만들면 바로 카메라 열기</label>
     <label class="opt"><input type="checkbox" id="oWheel" ${S.opt.wheel ? 'checked' : ''}> 폭·길이·면적을 숫자 바퀴로 고르기 (끄면 버튼판)</label>
@@ -941,15 +1118,22 @@ async function openMenu() {
     if (id === 'mPack') $('#packIn').click();
     if (id === 'mExport') exportData();
     if (id === 'mExportDong') exportData(S.dong);
-    if (id === 'mUndel') { await undelete(); closePanel(); }
+    const ud = e.target.closest('button[data-undel]');
+    if (ud) { await undelete(S.records.find(r => r.id === ud.dataset.undel)); closePanel(); }
     if (id === 'mUnphoto') {
-      const r = S.records.find(x => x.id === S.ptrash.recordId);
-      await DB.put('photos', S.ptrash.p); r.photos = [...(r.photos || []), S.ptrash.p.id]; await saveRec(r);
-      S.ptrash = null; await DB.del('kv', 'ptrash'); closePanel(); drawMarks(); toast(`${bld(r.dong)} ${noLabel(r)} 사진을 되살렸습니다`);
+      const i = S.ptrash.findIndex(x => S.records.some(r => r.id === x.recordId && !r.deleted)), { p, recordId } = S.ptrash[i];
+      const r = S.records.find(x => x.id === recordId);
+      await DB.put('photos', p); r.photos = [...(r.photos || []), p.id]; await saveRec(r);
+      S.ptrash.splice(i, 1); await DB.put('kv', S.ptrash, 'ptrash'); closePanel(); drawMarks(); toast(`${bld(r.dong)} ${noLabel(r)} 사진을 되살렸습니다`);
     }
+    if (id === 'mPrev') $('#prevIn').click();
+    if (id === 'mPrevClr' && confirm('지난 조사 점을 모두 뺄까요? (이번 기록은 그대로)')) { S.prev = []; await DB.del('kv', 'prev'); closePanel(); drawMarks(); }
     if (id === 'mImport') $('#dataIn').click();
-    if (id === 'mClear' && confirm('이 패드의 결함 기록과 사진을 모두 지웁니다. 되돌릴 수 없습니다. 계속할까요?') && confirm('정말 지울까요?')) {
-      await DB.clear('records'); await DB.clear('photos'); S.records = []; drawMarks(); closePanel(); toast('기록을 지웠습니다');
+    if (id === 'mClear' && confirm('이 패드의 결함 기록·사진·TP·SD·지난 조사를 모두 지웁니다. 되돌릴 수 없습니다. 계속할까요?') && confirm('정말 지울까요?')) {
+      await DB.clear('records'); await DB.clear('photos');
+      for (const k of ['equip', 'prev', 'floors', 'done', 'ptrash', 'trash', 'state']) await DB.del('kv', k);
+      Object.assign(S, { records: [], equip: [], prev: [], plan: {}, done: {}, ptrash: [], dong: null, cur: null, mode: 'NO' });
+      $('#editor').classList.add('hidden'); updateTop(); updateBadge(); drawMarks(); closePanel(); toast('기록을 지웠습니다');
     }
   };
   $('#oWake').onchange = $('#oCam').onchange = $('#oWheel').onchange = async () => { S.opt = { wake: $('#oWake').checked, cam: $('#oCam').checked, wheel: $('#oWheel').checked }; await DB.put('kv', S.opt, 'opt'); wake(); };
@@ -963,6 +1147,9 @@ const dataURLToBlob = async u => (await fetch(u)).blob();
 async function importPack(files) {
   const pdf = files.find(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
   if (!pdf) { toast('건축도면 PDF를 고르세요', 4000); return; }
+  const n = live().length + S.equip.filter(e => !e.deleted).length, old = S.pack;
+  if (n && old?.pdf && (old.pdf !== pdf.name || old.size !== pdf.size)
+    && !confirm(`지금 기록 ${n}개는 옛 도면(${old.pdf})에 찍은 자리입니다.\n쪽 순서나 도면 크기가 다른 PDF면 점 위치가 틀어집니다.\n같은 도면(줄인 PDF 등)이면 괜찮습니다. 바꿀까요?`)) return;
   toast('도면 읽는 중…', 60000);
   try {
     await DB.put('kv', new Blob([pdf], { type: 'application/pdf' }), 'pdf'); // 메모리에 읽지 않고 그대로 저장
@@ -973,7 +1160,9 @@ async function importPack(files) {
     S.page = null; S.want = null;
     closePanel();
     await goPage(1);
-    toast(`도면 ${pdfDoc.numPages}쪽을 넣었습니다. 위 [시작]을 누르세요${pdf.size > 80 * 1048576 ? ' (큰 PDF라 쪽마다 처음 열 때 느릴 수 있음)' : ''}`, 5000);
+    S.pack.pages = pdfDoc.numPages; await DB.put('kv', S.pack, 'pack');
+    if (n && old?.pages && old.pages !== pdfDoc.numPages) toast(`⚠ 쪽 수가 다릅니다 (옛 도면 ${old.pages}쪽 → ${pdfDoc.numPages}쪽). 기록의 쪽 번호가 맞지 않을 수 있습니다`, 8000);
+    else toast(`도면 ${pdfDoc.numPages}쪽을 넣었습니다. 위 [시작]을 누르세요${pdf.size > 80 * 1048576 ? ' (큰 PDF라 쪽마다 처음 열 때 느릴 수 있음)' : ''}`, 5000);
   } catch (e) { toast('불러오기 실패: ' + e.message, 6000); }
 }
 
@@ -983,7 +1172,8 @@ async function exportData(dong) {
   const t = new Date(), stamp = `${t.getFullYear()}${pad(t.getMonth() + 1)}${pad(t.getDate())}-${pad(t.getHours())}${pad(t.getMinutes())}`;
   const site = (S.pack?.pdf || '').replace(/\.pdf$/i, '').replace(/[\\/:*?"<>|]/g, '');
   const name = `야장_${site}_${dong ? bld(dong) + '_' : ''}${S.device}_${stamp}.json`; // 용역명 대신 넣은 도면 PDF 이름
-  const recs = dong ? recsOf(dong) : S.records;
+  const recs = dong ? S.records.filter(r => r.dong === dong) : S.records; // 지운 표시도 넣음 (PC 합치기에서 뺌)
+  const pick = o => dong ? { [dong]: o[dong] || [] } : o;
   // PC 크롬·엣지: 저장 위치·이름을 고르는 창 (누른 직후에 띄워야 해서 파일 만들기 전에 연다)
   let handle = null;
   if (window.showSaveFilePicker) {
@@ -992,11 +1182,13 @@ async function exportData(dong) {
   }
   toast('내보내는 중…', 60000);
   // 사진은 조각마다 바로 Blob에 넣음 (전체를 글자 하나로 만들면 사진 많을 때 아이폰 메모리가 모자람)
-  const head = { type: 'yajang-data', v: 1, 단지: '', device: S.device, exported: new Date().toISOString(),
-    floors: {}, done: {}, records: recs.map(({ _autoCause, _autoNote, ...r }) => r) };
+  const head = { type: 'yajang-data', v: 1, 단지: '', device: S.device, exported: new Date().toISOString(), plan: pick(S.plan), done: pick(S.done),
+    equip: S.equip.filter(e => !dong || e.dong === dong),
+    prevChecks: S.prev.filter(x => x.check && (!dong || x.dong === dong)).map(({ id, dong, no, check, newId }) => ({ id, dong, no, check, newId })),
+    records: recs.map(({ _autoCause, _autoNote, ...r }) => r) };
   const parts = [JSON.stringify(head).slice(0, -1) + ',"photos":{'];
   let first = true;
-  for (const r of recs) for (const pid of r.photos || []) {
+  for (const r of recs) for (const pid of r.deleted ? [] : r.photos || []) {
     const p = await DB.get('photos', pid);
     if (!p) continue;
     parts.push(new Blob([(first ? '' : ',') + JSON.stringify(pid) + ':"' + (await blobToDataURL(p.blob)) + '"']));
@@ -1032,13 +1224,22 @@ async function exportData(dong) {
   return true;
 }
 
-async function markExported() { S.exported = Date.now(); await DB.put('kv', S.exported, 'exported'); }
-const sinceExport = () => S.records.filter(r => r.updated > (S.exported || 0)).length; // 마지막 내보내기 뒤 바뀐 NO 수
+async function markExported() { S.exported = Date.now(); await DB.put('kv', S.exported, 'exported'); updateBadge(); }
+const sinceExport = () => [...S.records, ...(S.equip || [])].filter(r => r.updated > (S.exported || 0)).length; // 마지막 내보내기 뒤 바뀐 NO·TP·SD 수
 
 async function importData(file) {
   try {
+    // shortcut: 파일을 통째로 읽음 — 사진 수백 장이면 아이패드가 멈출 수 있어 경고만. 자주 멈추면 줄 단위로 읽게 바꾸기
+    if (file.size > 150 * 1048576 && !confirm(`파일이 큽니다 (${(file.size / 1048576).toFixed(0)}MB). 이 기기에서 멈출 수 있습니다.\n동별로 내보낸 파일을 쓰면 안전합니다. 계속할까요?`)) return;
     const d = JSON.parse(await file.text());
     if (d.type !== 'yajang-data') throw new Error('기록 파일이 아닙니다');
+    const eqMine = new Map(S.equip.map(e => [e.id, e])); // TP·SD도 더 최근 것만
+    for (const e of d.equip || []) { const m = eqMine.get(e.id); if (!m) S.equip.push(e); else if ((e.updated || 0) > (m.updated || 0)) Object.assign(m, e); }
+    await DB.put('kv', S.equip, 'equip');
+    for (const [k, store] of [['plan', 'floors'], ['done', 'done']]) {
+      for (const [dg, fl] of Object.entries(d[k] || {})) S[k][dg] = [...new Set([...(S[k][dg] || []), ...fl])];
+      await DB.put('kv', S[k], store);
+    }
     // 이 패드에 더 최근에 고친 같은 기록이 있으면 그대로 둠 (옛 백업을 넣어도 새 내용이 안 지워지게)
     const mine = new Map(S.records.map(r => [r.id, r]));
     const take = d.records.filter(r => !mine.has(r.id) || (r.updated || 0) > (mine.get(r.id).updated || 0));
@@ -1047,7 +1248,7 @@ async function importData(file) {
     }
     for (const r of take) await DB.put('records', r);
     S.records = await DB.all('records');
-    drawMarks(); closePanel(); toast(`기록 ${take.length}개를 넣었습니다${d.records.length > take.length ? ` (이 패드가 더 최근인 ${d.records.length - take.length}개는 그대로 둠)` : ''}`, 5000);
+    updateBadge(); drawMarks(); closePanel(); toast(`기록 ${take.length}개를 넣었습니다${d.records.length > take.length ? ` (이 패드가 더 최근인 ${d.records.length - take.length}개는 그대로 둠)` : ''}`, 5000);
   } catch (e) { toast('불러오기 실패: ' + e.message, 6000); }
 }
 
@@ -1057,6 +1258,11 @@ function bindUI() {
   $('#dongBtn').onclick = async () => { await closeEditor(); S.dong ? endDong() : startDong(); };
   addEventListener('pointerdown', () => { if (S.opt?.wake && S.dong && !wake.busy) { wake.busy = true; wake().finally(() => setTimeout(() => wake.busy = false, 5000)); } }, true);
   document.addEventListener('visibilitychange', wake);
+  $('#modeBtn').onclick = async () => { // NO → TP → SD 찍기
+    await closeEditor();
+    S.mode = { NO: 'TP', TP: 'SD', SD: 'NO' }[S.mode]; saveState(); updateTop();
+    toast({ NO: 'NO 찍기', TP: 'TP(기울기) 찍기 — 건물 네 모서리', SD: 'SD(부동침하) 찍기 — 레벨 놓은 자리' }[S.mode]);
+  };
   $('#flUp').onclick = () => stepFloor(1);
   $('#flDn').onclick = () => stepFloor(-1);
   $('#combos').onclick = e => {
@@ -1106,13 +1312,14 @@ function bindUI() {
     const pid = e.target.dataset.pid;
     if (!pid || !confirm('이 사진을 지울까요?')) return;
     const p = await DB.get('photos', pid);
-    if (p) { S.ptrash = { p, recordId: S.cur.id }; await DB.put('kv', S.ptrash, 'ptrash'); } // 메뉴 → 되살리기
+    if (p) { S.ptrash = [{ p, recordId: S.cur.id }, ...S.ptrash].slice(0, 10); await DB.put('kv', S.ptrash, 'ptrash'); } // 메뉴 → 되살리기 (최근 10장)
     await DB.del('photos', pid);
     S.cur.photos = S.cur.photos.filter(x => x !== pid);
     await saveRec(S.cur); renderThumbs();
   };
   $('#packIn').onchange = e => { if (e.target.files.length) importPack([...e.target.files]); e.target.value = ''; };
   $('#dataIn').onchange = e => { if (e.target.files[0]) importData(e.target.files[0]); e.target.value = ''; };
+  $('#prevIn').onchange = e => { if (e.target.files[0]) importPrev(e.target.files[0]); e.target.value = ''; };
 }
 
 init().catch(e => toast('시작 오류: ' + e.message, 8000));

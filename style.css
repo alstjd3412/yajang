@@ -163,3 +163,19 @@ button:active, .btn:active { filter: brightness(.94); }
 }
 
 #panelBody .menu p.warn { color: #b45309; font-weight: 600; }
+
+/* 1.17: TP·SD 점, 지난 조사 점, 미백업 숫자, 목록 거르기 */
+#top #modeBtn.eqmode { background: #7c3aed; }
+#top #menuBtn.nag { background: #b45309; }
+.mk.eq .dot { border-radius: 2px; background: #7c3aed; box-shadow: 0 0 0 1px #7c3aed; }
+.mk.eq .lb { border-color: #7c3aed; color: #7c3aed; }
+.mk.eq.sd .dot { background: #0e7490; box-shadow: 0 0 0 1px #0e7490; }
+.mk.eq.sd .lb { border-color: #0e7490; color: #0e7490; }
+.mk.prev .dot { background: #fff; box-shadow: 0 0 0 2px #6b7482; }
+.mk.prev .lb { top: 6px; border-style: dashed; border-color: #6b7482; color: #4b5563; font-weight: 600; }
+.mk.prev.chk { opacity: .55; }
+.lfilter { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 12px; }
+.lfilter label { display: flex; gap: 6px; align-items: center; }
+.lfilter input { width: 20px; height: 20px; }
+.prevbtns { display: flex; flex-wrap: wrap; gap: 8px; }
+#panelBody tbody th { width: 30%; position: static; }
